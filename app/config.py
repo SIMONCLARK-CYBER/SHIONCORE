@@ -1,26 +1,59 @@
-
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     BOT_TOKEN: str
-    DATABASE_URL: str = "sqlite+aiosqlite:///./shion.db"
+
+    DATABASE_URL: str = "postgresql+asyncpg://localhost/shion_core"
     REDIS_URL: str = "redis://localhost:6379/0"
+
     ADMIN_IDS: str = ""
+
+    ENCRYPTION_KEY: str = ""
+    AI_API_KEY: str = ""
+    AI_MODEL: str = "gpt-4o-mini"
+
+    WEBAPP_URL: str = ""
+
+    LOG_LEVEL: str = "INFO"
+    STORAGE_PATH: str = "storage"
 
     model_config = SettingsConfigDict(
         env_file=".env",
-        extra="ignore"
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=True,
     )
 
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        value = value.strip()
+
+        if value.startswith("postgres://"):
+            return value.replace(
+                "postgres://",
+                "postgresql+asyncpg://",
+                1
+            )
+
+        if value.startswith("postgresql://"):
+            return value.replace(
+                "postgresql://",
+                "postgresql+asyncpg://",
+                1
+            )
+
+        return value
+
     @property
-    def admins(self):
+    def admins(self) -> list[int]:
         return [
-            int(x.strip())
-            for x in self.ADMIN_IDS.split(",")
-            if x.strip().isdigit()
+            int(item.strip())
+            for item in self.ADMIN_IDS.split(",")
+            if item.strip().isdigit()
         ]
 
 
 settings = Settings()
-
