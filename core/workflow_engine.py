@@ -1,7 +1,7 @@
 
 import asyncio
 import logging
-from typing import Any
+import math
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
@@ -63,8 +63,9 @@ def validate_workflow(definition: dict) -> list[dict]:
             seconds = step.get("seconds", 1)
 
             if (
-                not isinstance(seconds, (int, float))
-                or isinstance(seconds, bool)
+                isinstance(seconds, bool)
+                or not isinstance(seconds, (int, float))
+                or not math.isfinite(seconds)
                 or not 0 <= seconds <= MAX_DELAY_SECONDS
             ):
                 raise WorkflowExecutionError(
@@ -85,6 +86,20 @@ async def execute_workflow(
     chat_id: int,
     definition: dict,
 ) -> int:
+    if (
+        isinstance(chat_id, bool)
+        or not isinstance(chat_id, int)
+        or chat_id == 0
+    ):
+        raise WorkflowExecutionError(
+            "Invalid destination chat ID."
+        )
+
+    if bot is None:
+        raise WorkflowExecutionError(
+            "Bot instance is unavailable."
+        )
+
     steps = validate_workflow(definition)
 
     completed = 0
