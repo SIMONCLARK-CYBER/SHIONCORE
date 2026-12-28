@@ -1,8 +1,11 @@
 
 import asyncio
 
-from aiogram import Router, F
+from aiogram import F
 from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import (
     Message,
     CallbackQuery,
@@ -10,21 +13,21 @@ from aiogram.types import (
     InlineKeyboardButton,
 )
 
+from sqlalchemy import select, delete
+
 from app.bot import bot, dp
-from app.config import settings
 from core.router import router
 from core.logger import setup_logger
-from core.i18n import (
-    normalize_language,
-    SUPPORTED_LANGUAGES,
-    t,
-)
+from core.i18n import normalize_language, SUPPORTED_LANGUAGES, t
 from core.redis import init_redis, close_redis
 from database.database import init_db, close_db, SessionLocal
-from database.models import User
+from database.models import User, GraphNode, GraphEdge
 
 
-start_router = Router()
+class GraphStates(StatesGroup):
+    waiting_node_name = State()
+    waiting_connection = State()
+    waiting_delete_id = State()
 
 
 MODULE_ACTIONS = {
@@ -34,9 +37,7 @@ MODULE_ACTIONS = {
         "show_graph",
         "delete_node",
     ],
-    "download": [
-        "download_help",
-    ],
+    "download": ["download_help"],
     "memory": [
         "save_memory",
         "show_memories",
@@ -63,16 +64,11 @@ MODULE_ACTIONS = {
         "generate_hash",
         "analyze_text",
     ],
-    "agents": [
-        "list_agents",
-    ],
+    "agents": ["list_agents"],
 }
 
 
 PROMPTS = {
-    "create_node": "prompt_node",
-    "connect_nodes": "prompt_connect",
-    "delete_node": "prompt_node_delete",
     "save_memory": "prompt_save",
     "search_memory": "prompt_memory_search",
     "delete_memory": "prompt_memory_delete",
@@ -92,7 +88,7 @@ async def get_user_language(telegram_user):
 
     async with SessionLocal() as session:
         user = await session.scalar(
-            User.__table__.select().where(
+            select(User).where(
                 User.telegram_id == telegram_user.id
             )
         )
@@ -122,9 +118,7 @@ async def get_user_language(telegram_user):
 async def save_user_language(telegram_id: int, language: str):
     async with SessionLocal() as session:
         user = await session.scalar(
-            User.__table__.select().where(
-                User.telegram_id == telegram_id
-            )
+            select(User).where(User.telegram_id == telegram_id)
         )
 
         if user is None:
@@ -142,17 +136,7 @@ async def save_user_language(telegram_id: int, language: str):
 
 
 def main_menu(language: str):
-    modules = [
-        "graph",
-        "download",
-        "memory",
-        "flow",
-        "vault",
-        "radar",
-        "lab",
-        "agents",
-    ]
-
+    modules = list(MODULE_ACTIONS.keys())
     keyboard = []
 
     for index in range(0, len(modules), 2):
@@ -190,7 +174,6 @@ def language_menu(current_language: str):
 
         for code, name in languages[index:index + 2]:
             label = f"✓ {name}" if code == current_language else name
-
             row.append(
                 InlineKeyboardButton(
                     text=label,
@@ -211,10 +194,9 @@ def language_menu(current_language: str):
 
 
 def submenu(module: str, language: str):
-    actions = MODULE_ACTIONS.get(module, [])
     keyboard = []
 
-    for action in actions:
+    for action in MODULE_ACTIONS.get(module, []):
         keyboard.append([
             InlineKeyboardButton(
                 text=t(language, action),
@@ -232,130 +214,281 @@ def submenu(module: str, language: str):
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
-@start_router.message(CommandStart())
-async def start_handler(message: Message):
+async def show_graph_nodes(message: Message, language: str):
+    async with SessionLocal() as session:
+        result = await session.scalars(
+            select(GraphNode)
+            .where(GraphNode.user_id == message.from_user.id)
+            .order_by(GraphNode.id.desc())
+            .limit(50)
+        )
+        nodes = result.all()
+
+    if not nodes:
+        await message.answer("No graph nodes found.")
+        return
+
+    lines = ["<b>GRAPH NODES</b>"]
+
+    for node in nodes:
+        lines.append(f"ID: {node.id} | {node.name}")
+
+    await message.answer("\n".join(lines))
+
+
+async def process_graph_input(message: Message, state: FSMContext):
+    current_state = await state.get_state()
+
+    if not message.text:
+        await message.answer("Please send text.")
+        return
+
     language = await get_user_language(message.from_user)
+    value = message.text.strip()
 
-    await message.answer(
-        f"<b>SHION CORE</b>\n\n"
-        f"{t(language, 'welcome')}\n\n"
-        f"{t(language, 'select_module')}",
-        reply_markup=main_menu(language),
-    )
+    if current_state == GraphStates.waiting_node_name.state:
+        if not value or len(value) > 150:
+            await message.answer("Node name must be 1 to 150 characters.")
+            return
 
+        async with SessionLocal() as session:
+            existing = await session.scalar(
+                select(GraphNode).where(
+                    GraphNode.user_id == message.from_user.id,
+                    GraphNode.name == value,
+                )
+            )
 
-@start_router.callback_query(F.data == "menu:settings")
-async def settings_handler(callback: CallbackQuery):
-    language = await get_user_language(callback.from_user)
+            if existing:
+                await message.answer("This node already exists.")
+                await state.clear()
+                return
 
-    await callback.message.edit_text(
-        t(language, "choose_language"),
-        reply_markup=language_menu(language),
-    )
+            node = GraphNode(
+                user_id=message.from_user.id,
+                name=value,
+                node_type="general",
+            )
+            session.add(node)
+            await session.commit()
+            await session.refresh(node)
+            node_id = node.id
 
-    await callback.answer()
-
-
-@start_router.callback_query(F.data.startswith("lang:"))
-async def language_handler(callback: CallbackQuery):
-    language = callback.data.split(":", 1)[1]
-
-    if language not in SUPPORTED_LANGUAGES:
-        await callback.answer(
-            "Invalid language selection.",
-            show_alert=True,
+        await state.clear()
+        await message.answer(
+            f"Node created successfully.\nID: {node_id}\nName: {value}"
         )
         return
 
-    await save_user_language(callback.from_user.id, language)
+    if current_state == GraphStates.waiting_connection.state:
+        parts = value.split()
 
-    await callback.message.edit_text(
-        f"{t(language, 'language_changed')}\n\n"
-        f"{t(language, 'select_module')}",
-        reply_markup=main_menu(language),
-    )
+        if len(parts) != 2 or not all(x.isdigit() for x in parts):
+            await message.answer("Send two numeric node IDs, separated by a space.")
+            return
 
-    await callback.answer()
+        source_id, target_id = map(int, parts)
 
+        if source_id == target_id:
+            await message.answer("A node cannot connect to itself.")
+            return
 
-@start_router.callback_query(F.data == "menu:home")
-async def home_handler(callback: CallbackQuery):
-    language = await get_user_language(callback.from_user)
+        async with SessionLocal() as session:
+            result = await session.scalars(
+                select(GraphNode).where(
+                    GraphNode.user_id == message.from_user.id,
+                    GraphNode.id.in_([source_id, target_id]),
+                )
+            )
 
-    await callback.message.edit_text(
-        f"<b>SHION CORE</b>\n\n"
-        f"{t(language, 'welcome')}\n\n"
-        f"{t(language, 'select_module')}",
-        reply_markup=main_menu(language),
-    )
+            if len(result.all()) != 2:
+                await message.answer("One or both nodes were not found.")
+                return
 
-    await callback.answer()
+            edge = GraphEdge(
+                user_id=message.from_user.id,
+                source_id=source_id,
+                target_id=target_id,
+                relation="related",
+            )
+            session.add(edge)
+            await session.commit()
 
-
-@start_router.callback_query(F.data == "menu:status")
-async def status_handler(callback: CallbackQuery):
-    language = await get_user_language(callback.from_user)
-
-    await callback.message.edit_text(
-        f"<b>{t(language, 'status')}</b>\n\n"
-        f"SHION CORE: ONLINE",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text=t(language, "back"),
-                        callback_data="menu:home",
-                    )
-                ]
-            ]
-        ),
-    )
-
-    await callback.answer()
-
-
-@start_router.callback_query(F.data.startswith("menu:"))
-async def module_handler(callback: CallbackQuery):
-    language = await get_user_language(callback.from_user)
-    module = callback.data.split(":", 1)[1]
-
-    if module not in MODULE_ACTIONS:
-        await callback.answer("Unknown module", show_alert=True)
+        await state.clear()
+        await message.answer(
+            f"Connection created: {source_id} → {target_id}"
+        )
         return
 
-    await callback.message.edit_text(
-        f"<b>{t(language, module)}</b>\n\n"
-        f"{t(language, 'select_action')}",
-        reply_markup=submenu(module, language),
-    )
+    if current_state == GraphStates.waiting_delete_id.state:
+        if not value.isdigit():
+            await message.answer("Send a numeric node ID.")
+            return
 
-    await callback.answer()
+        node_id = int(value)
 
+        async with SessionLocal() as session:
+            node = await session.scalar(
+                select(GraphNode).where(
+                    GraphNode.id == node_id,
+                    GraphNode.user_id == message.from_user.id,
+                )
+            )
 
-@start_router.callback_query(F.data.startswith("cmd:"))
-async def command_handler(callback: CallbackQuery):
-    language = await get_user_language(callback.from_user)
-    action = callback.data.split(":", 1)[1]
+            if node is None:
+                await message.answer("Node not found.")
+                return
 
-    prompt_key = PROMPTS.get(action)
+            await session.execute(
+                delete(GraphEdge).where(
+                    GraphEdge.user_id == message.from_user.id,
+                    (
+                        (GraphEdge.source_id == node_id)
+                        | (GraphEdge.target_id == node_id)
+                    ),
+                )
+            )
 
-    if prompt_key:
-        response = t(language, prompt_key)
-    else:
-        response = t(language, "download_help")
+            await session.delete(node)
+            await session.commit()
 
-    await callback.message.answer(response)
-    await callback.answer()
+        await state.clear()
+        await message.answer("Node deleted successfully.")
 
 
 async def main():
     setup_logger()
 
+    dp.storage = MemoryStorage()
+
     await init_db()
     await init_redis()
 
-    dp.include_router(start_router)
     dp.include_router(router)
+
+    @dp.message(CommandStart())
+    async def start_handler(message: Message):
+        language = await get_user_language(message.from_user)
+
+        await message.answer(
+            f"<b>SHION CORE</b>\n\n"
+            f"{t(language, 'welcome')}\n\n"
+            f"{t(language, 'select_module')}",
+            reply_markup=main_menu(language),
+        )
+
+    @dp.callback_query(F.data == "menu:settings")
+    async def settings_handler(callback: CallbackQuery):
+        language = await get_user_language(callback.from_user)
+
+        await callback.message.edit_text(
+            t(language, "choose_language"),
+            reply_markup=language_menu(language),
+        )
+        await callback.answer()
+
+    @dp.callback_query(F.data.startswith("lang:"))
+    async def language_handler(callback: CallbackQuery):
+        language = callback.data.split(":", 1)[1]
+
+        if language not in SUPPORTED_LANGUAGES:
+            await callback.answer("Invalid language.", show_alert=True)
+            return
+
+        await save_user_language(callback.from_user.id, language)
+
+        await callback.message.edit_text(
+            f"{t(language, 'language_changed')}\n\n"
+            f"{t(language, 'select_module')}",
+            reply_markup=main_menu(language),
+        )
+        await callback.answer()
+
+    @dp.callback_query(F.data == "menu:home")
+    async def home_handler(callback: CallbackQuery):
+        language = await get_user_language(callback.from_user)
+
+        await callback.message.edit_text(
+            f"<b>SHION CORE</b>\n\n"
+            f"{t(language, 'welcome')}\n\n"
+            f"{t(language, 'select_module')}",
+            reply_markup=main_menu(language),
+        )
+        await callback.answer()
+
+    @dp.callback_query(F.data == "menu:status")
+    async def status_handler(callback: CallbackQuery):
+        language = await get_user_language(callback.from_user)
+
+        await callback.message.edit_text(
+            f"<b>{t(language, 'status')}</b>\n\nSHION CORE: ONLINE",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[[
+                    InlineKeyboardButton(
+                        text=t(language, "back"),
+                        callback_data="menu:home",
+                    )
+                ]]
+            ),
+        )
+        await callback.answer()
+
+    @dp.callback_query(F.data.startswith("menu:"))
+    async def module_handler(callback: CallbackQuery):
+        language = await get_user_language(callback.from_user)
+        module = callback.data.split(":", 1)[1]
+
+        if module not in MODULE_ACTIONS:
+            await callback.answer("Unknown module.", show_alert=True)
+            return
+
+        await callback.message.edit_text(
+            f"<b>{t(language, module)}</b>\n\n"
+            f"{t(language, 'select_action')}",
+            reply_markup=submenu(module, language),
+        )
+        await callback.answer()
+
+    @dp.callback_query(F.data.startswith("cmd:"))
+    async def command_handler(
+        callback: CallbackQuery,
+        state: FSMContext,
+    ):
+        language = await get_user_language(callback.from_user)
+        action = callback.data.split(":", 1)[1]
+
+        if action == "create_node":
+            await state.set_state(GraphStates.waiting_node_name)
+            await callback.message.answer(t(language, "prompt_node"))
+
+        elif action == "connect_nodes":
+            await state.set_state(GraphStates.waiting_connection)
+            await callback.message.answer(t(language, "prompt_connect"))
+
+        elif action == "show_graph":
+            await show_graph_nodes(callback.message, language)
+
+        elif action == "delete_node":
+            await state.set_state(GraphStates.waiting_delete_id)
+            await callback.message.answer(t(language, "prompt_node_delete"))
+
+        else:
+            prompt_key = PROMPTS.get(action)
+
+            if prompt_key:
+                await callback.message.answer(t(language, prompt_key))
+            elif action == "download_help":
+                await callback.message.answer(t(language, "download_help"))
+            else:
+                await callback.message.answer("This action is not connected yet.")
+
+        await callback.answer()
+
+    @dp.message(GraphStates.waiting_node_name)
+    @dp.message(GraphStates.waiting_connection)
+    @dp.message(GraphStates.waiting_delete_id)
+    async def graph_input_handler(message: Message, state: FSMContext):
+        await process_graph_input(message, state)
 
     try:
         await dp.start_polling(bot)
