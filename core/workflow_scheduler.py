@@ -46,6 +46,7 @@ async def claim_due_workflows():
                     "definition": workflow.definition,
                 })
 
+                # One-time execution
                 workflow.enabled = False
 
     return claimed
@@ -53,7 +54,10 @@ async def claim_due_workflows():
 
 async def mark_workflow_completed(workflow_id: int):
     async with SessionLocal() as session:
-        workflow = await session.get(Workflow, workflow_id)
+        workflow = await session.get(
+            Workflow,
+            workflow_id,
+        )
 
         if workflow is not None:
             workflow.last_run_at = datetime.now(timezone.utc)
@@ -111,7 +115,10 @@ async def scheduler_loop(bot: Bot):
                 if not _running:
                     break
 
-                await run_scheduled_workflow(bot, item)
+                await run_scheduled_workflow(
+                    bot=bot,
+                    item=item,
+                )
 
         except asyncio.CancelledError:
             raise
@@ -132,10 +139,13 @@ async def start_scheduler(bot: Bot):
 
     async with _scheduler_lock:
         if _task is not None and not _task.done():
-            logger.warning("Workflow scheduler is already running.")
+            logger.warning(
+                "Workflow scheduler is already running."
+            )
             return
 
         _running = True
+
         _task = asyncio.create_task(
             scheduler_loop(bot),
             name="shion-workflow-scheduler",
@@ -161,7 +171,9 @@ async def stop_scheduler():
         except asyncio.CancelledError:
             pass
         except Exception:
-            logger.exception("Scheduler shutdown failed.")
+            logger.exception(
+                "Scheduler shutdown failed."
+            )
 
     logger.info("Workflow scheduler stopped.")
 
