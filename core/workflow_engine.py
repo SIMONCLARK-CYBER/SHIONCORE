@@ -63,8 +63,8 @@ def validate_workflow(definition: dict) -> list[dict]:
             seconds = step.get("seconds", 1)
 
             if (
-                isinstance(seconds, bool)
-                or not isinstance(seconds, (int, float))
+                not isinstance(seconds, (int, float))
+                or isinstance(seconds, bool)
                 or not math.isfinite(seconds)
                 or not 0 <= seconds <= MAX_DELAY_SECONDS
             ):
@@ -86,22 +86,21 @@ async def execute_workflow(
     chat_id: int,
     definition: dict,
 ) -> int:
-    if (
-        isinstance(chat_id, bool)
-        or not isinstance(chat_id, int)
-        or chat_id == 0
-    ):
-        raise WorkflowExecutionError(
-            "Invalid destination chat ID."
-        )
-
     if bot is None:
         raise WorkflowExecutionError(
             "Bot instance is unavailable."
         )
 
-    steps = validate_workflow(definition)
+    if (
+        not isinstance(chat_id, int)
+        or isinstance(chat_id, bool)
+        or chat_id == 0
+    ):
+        raise WorkflowExecutionError(
+            "Invalid chat ID."
+        )
 
+    steps = validate_workflow(definition)
     completed = 0
 
     logger.info(
@@ -111,16 +110,14 @@ async def execute_workflow(
     )
 
     for index, step in enumerate(steps, start=1):
-        step_type = step["type"]
-
         try:
-            if step_type == "send_message":
+            if step["type"] == "send_message":
                 await bot.send_message(
                     chat_id=chat_id,
                     text=step["text"],
                 )
 
-            elif step_type == "delay":
+            elif step["type"] == "delay":
                 await asyncio.sleep(
                     step.get("seconds", 1)
                 )
