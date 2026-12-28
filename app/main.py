@@ -15,17 +15,21 @@ from sqlalchemy import select
 from app.bot import bot, dp
 from core.router import router
 from core.logger import setup_logger
-from core.i18n import normalize_language, t
+from core.i18n import (
+    normalize_language,
+    SUPPORTED_LANGUAGES,
+    t,
+)
 from core.redis import init_redis, close_redis
 from database.database import init_db, close_db, SessionLocal
 from database.models import User
+
 
 logger = logging.getLogger("SHION_CORE")
 menu_router = Router(name="menu")
 
 
 async def get_user_language(telegram_user):
-    telegram_id = telegram_user.id
     detected_language = normalize_language(
         telegram_user.language_code
     )
@@ -34,14 +38,15 @@ async def get_user_language(telegram_user):
         async with session.begin():
             result = await session.execute(
                 select(User).where(
-                    User.telegram_id == telegram_id
+                    User.telegram_id == telegram_user.id
                 )
             )
+
             user = result.scalar_one_or_none()
 
             if user is None:
                 user = User(
-                    telegram_id=telegram_id,
+                    telegram_id=telegram_user.id,
                     username=telegram_user.username,
                     first_name=telegram_user.first_name,
                     language_code=detected_language,
@@ -108,7 +113,35 @@ def main_menu(language):
                 callback_data="menu:status"
             ),
         ],
+        [
+            InlineKeyboardButton(
+                text=t(language, "settings"),
+                callback_data="menu:settings"
+            ),
+        ],
     ])
+
+
+def language_menu(current_language):
+    buttons = []
+
+    for code, name in SUPPORTED_LANGUAGES.items():
+        marker = " ✓" if code == current_language else ""
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"{name}{marker}",
+                callback_data=f"lang:{code}"
+            )
+        ])
+
+    buttons.append([
+        InlineKeyboardButton(
+            text=t(current_language, "back"),
+            callback_data="menu:home"
+        )
+    ])
+
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def submenu(module, language):
@@ -185,10 +218,63 @@ async def start(message: Message):
     )
 
 
+@menu_router.callback_query(F.data == "menu:settings")
+async def open_settings(callback: CallbackQuery):
+    language = await get_user_language(callback.from_user)
+
+    await callback.message.edit_text(
+        f"<b>{t(language, 'settings')}</b>\n\n"
+        f"{t(language, 'choose_language')}",
+        reply_markup=language_menu(language),
+    )
+
+    await callback.answer()
+
+
+@menu_router.callback_query(F.data.startswith("lang:"))
+async def change_language(callback: CallbackQuery):
+    language = callback.data.split(":", 1)[1]
+
+    if language not in SUPPORTED_LANGUAGES:
+        await callback.answer("Invalid language.", show_alert=True)
+        return
+
+    async with SessionLocal() as session:
+        async with session.begin():
+            result = await session.execute(
+                select(User).where(
+                    User.telegram_id == callback.from_user.id
+                )
+            )
+
+            user = result.scalar_one_or_none()
+
+            if user is None:
+                user = User(
+                    telegram_id=callback.from_user.id,
+                    username=callback.from_user.username,
+                    first_name=callback.from_user.first_name,
+                    language_code=language,
+                    language_source="manual",
+                )
+                session.add(user)
+            else:
+                user.language_code = language
+                user.language_source = "manual"
+
+    await callback.message.edit_text(
+        "<b>SHION CORE</b>\n\n"
+        f"{t(language, 'language_changed')}\n\n"
+        f"{t(language, 'select_module')}",
+        reply_markup=main_menu(language),
+    )
+
+    await callback.answer()
+
+
 @menu_router.callback_query(F.data.startswith("menu:"))
 async def open_menu(callback: CallbackQuery):
     language = await get_user_language(callback.from_user)
-
     module = callback.data.split(":", 1)[1]
 
     if module == "home":
@@ -204,7 +290,10 @@ async def open_menu(callback: CallbackQuery):
             "Use /status to check connections."
         )
 
-    else:
+    elif module in {
+        "graph", "download", "memory", "flow",
+        "vault", "radar", "lab", "agents"
+    }:
         await callback.message.edit_text(
             f"<b>{t(language, 'module')} "
             f"{module.upper()}</b>\n\n"
