@@ -2,7 +2,7 @@
 import asyncio
 
 from aiogram import F
-from aiogram.filters import CommandStart, Command
+from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -21,10 +21,6 @@ from core.i18n import normalize_language, SUPPORTED_LANGUAGES, t
 from core.redis import init_redis, close_redis
 from core.users import get_internal_user_id
 from core.activity_middleware import ActivityLoggingMiddleware
-from core.workflow_engine import (
-    execute_workflow,
-    WorkflowExecutionError,
-)
 from core.workflow_scheduler import (
     start_scheduler,
     stop_scheduler,
@@ -37,7 +33,6 @@ from database.models import (
     GraphNode,
     GraphEdge,
     Memory,
-    Workflow,
 )
 
 
@@ -528,207 +523,6 @@ async def graph_input_handler(message, state):
 
 async def memory_input_handler(message, state):
     await process_memory_input(message, state)
-
-
-# ---------------- FLOW COMMANDS ----------------
-
-@dp.message(Command("workflow_create"))
-async def workflow_create_handler(message: Message):
-    parts = message.text.split(maxsplit=1)
-
-    if len(parts) < 2 or not parts[1].strip():
-        await message.answer("Usage: /workflow_create Workflow Name")
-        return
-
-    name = parts[1].strip()
-
-    if len(name) > 150:
-        await message.answer("Workflow name is too long.")
-        return
-
-    user_id = await get_internal_user_id(message.from_user)
-
-    async with SessionLocal() as session:
-        workflow = Workflow(
-            user_id=user_id,
-            name=name,
-            definition={"steps": []},
-            enabled=False,
-        )
-        session.add(workflow)
-        await session.commit()
-        await session.refresh(workflow)
-        workflow_id = workflow.id
-
-    await message.answer(
-        f"Workflow created successfully.\n"
-        f"ID: {workflow_id}\n"
-        f"Name: {name}\n"
-        f"Status: Disabled"
-    )
-
-
-@dp.message(Command("workflows"))
-async def workflows_handler(message: Message):
-    user_id = await get_internal_user_id(message.from_user)
-
-    async with SessionLocal() as session:
-        result = await session.scalars(
-            select(Workflow)
-            .where(Workflow.user_id == user_id)
-            .order_by(Workflow.id.desc())
-            .limit(50)
-        )
-        workflows = result.all()
-
-    if not workflows:
-        await message.answer("No workflows found.")
-        return
-
-    lines = ["<b>YOUR WORKFLOWS</b>"]
-
-    for workflow in workflows:
-        status = "Enabled" if workflow.enabled else "Disabled"
-        lines.append(
-            f"\nID: {workflow.id}\n"
-            f"Name: {workflow.name}\n"
-            f"Status: {status}"
-        )
-
-    await message.answer("\n".join(lines))
-
-
-@dp.message(Command("workflow_delete"))
-async def workflow_delete_handler(message: Message):
-    parts = message.text.split(maxsplit=1)
-
-    if len(parts) != 2 or not parts[1].isdigit():
-        await message.answer("Usage: /workflow_delete ID")
-        return
-
-    user_id = await get_internal_user_id(message.from_user)
-
-    async with SessionLocal() as session:
-        result = await session.execute(
-            delete(Workflow).where(
-                Workflow.id == int(parts[1]),
-                Workflow.user_id == user_id,
-            )
-        )
-        await session.commit()
-        deleted = result.rowcount
-
-    if deleted:
-        await message.answer("Workflow deleted successfully.")
-    else:
-        await message.answer("Workflow not found.")
-
-
-@dp.message(Command("workflow_enable"))
-async def workflow_enable_handler(message: Message):
-    parts = message.text.split(maxsplit=1)
-
-    if len(parts) != 2 or not parts[1].isdigit():
-        await message.answer("Usage: /workflow_enable ID")
-        return
-
-    user_id = await get_internal_user_id(message.from_user)
-
-    async with SessionLocal() as session:
-        workflow = await session.scalar(
-            select(Workflow).where(
-                Workflow.id == int(parts[1]),
-                Workflow.user_id == user_id,
-            )
-        )
-
-        if workflow is None:
-            await message.answer("Workflow not found.")
-            return
-
-        workflow.enabled = True
-        await session.commit()
-
-    await message.answer("Workflow enabled successfully.")
-
-
-@dp.message(Command("workflow_disable"))
-async def workflow_disable_handler(message: Message):
-    parts = message.text.split(maxsplit=1)
-
-    if len(parts) != 2 or not parts[1].isdigit():
-        await message.answer("Usage: /workflow_disable ID")
-        return
-
-    user_id = await get_internal_user_id(message.from_user)
-
-    async with SessionLocal() as session:
-        workflow = await session.scalar(
-            select(Workflow).where(
-                Workflow.id == int(parts[1]),
-                Workflow.user_id == user_id,
-            )
-        )
-
-        if workflow is None:
-            await message.answer("Workflow not found.")
-            return
-
-        workflow.enabled = False
-        await session.commit()
-
-    await message.answer("Workflow disabled successfully.")
-
-
-@dp.message(Command("workflow_run"))
-async def workflow_run_handler(message: Message):
-    parts = message.text.split(maxsplit=1)
-
-    if len(parts) != 2 or not parts[1].isdigit():
-        await message.answer("Usage: /workflow_run ID")
-        return
-
-    user_id = await get_internal_user_id(message.from_user)
-
-    async with SessionLocal() as session:
-        workflow = await session.scalar(
-            select(Workflow).where(
-                Workflow.id == int(parts[1]),
-                Workflow.user_id == user_id,
-            )
-        )
-
-        if workflow is None:
-            await message.answer("Workflow not found.")
-            return
-
-        if not workflow.enabled:
-            await message.answer(
-                "Workflow is disabled. Enable it first."
-            )
-            return
-
-        definition = workflow.definition
-
-    try:
-        completed = await execute_workflow(
-            bot=bot,
-            chat_id=message.chat.id,
-            definition=definition,
-        )
-
-        await message.answer(
-            f"Workflow completed successfully.\n"
-            f"Steps executed: {completed}"
-        )
-
-    except WorkflowExecutionError as error:
-        await message.answer(f"Workflow error: {error}")
-
-    except Exception:
-        await message.answer(
-            "Workflow execution failed. Check Railway logs."
-        )
 
 
 async def main():
