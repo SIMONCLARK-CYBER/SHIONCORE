@@ -1,9 +1,13 @@
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 
 from aiogram import Bot
+from sqlalchemy import select
 
+from database.database import SessionLocal
+from database.models import Workflow
 from core.workflow_engine import (
     execute_workflow,
     WorkflowExecutionError,
@@ -11,26 +15,87 @@ from core.workflow_engine import (
 
 logger = logging.getLogger("SHION_CORE.scheduler")
 
+POLL_INTERVAL = 15
+
 _running = False
 _task = None
 _scheduler_lock = asyncio.Lock()
 
-POLL_INTERVAL = 30
+
+async def claim_due_workflows():
+    now = datetime.now(timezone.utc)
+    claimed = []
+
+    async with SessionLocal() as session:
+        async with session.begin():
+            result = await session.scalars(
+                select(Workflow)
+                .where(
+                    Workflow.enabled.is_(True),
+                    Workflow.scheduled_at.is_not(None),
+                    Workflow.scheduled_at <= now,
+                    Workflow.chat_id.is_not(None),
+                )
+                .with_for_update(skip_locked=True)
+            )
+
+            for workflow in result.all():
+                claimed.append({
+                    "id": workflow.id,
+                    "chat_id": workflow.chat_id,
+                    "definition": workflow.definition,
+                })
+
+                workflow.enabled = False
+
+    return claimed
 
 
-async def execute_steps(
-    bot: Bot,
-    chat_id: int,
-    steps: list,
-) -> int:
-    """
-    Execute a list of workflow steps through the central engine.
-    """
-    return await execute_workflow(
-        bot=bot,
-        chat_id=chat_id,
-        definition={"steps": steps},
-    )
+async def mark_workflow_completed(workflow_id: int):
+    async with SessionLocal() as session:
+        workflow = await session.get(Workflow, workflow_id)
+
+        if workflow is not None:
+            workflow.last_run_at = datetime.now(timezone.utc)
+            await session.commit()
+
+
+async def run_scheduled_workflow(bot: Bot, item: dict):
+    workflow_id = item["id"]
+
+    try:
+        completed = await execute_workflow(
+            bot=bot,
+            chat_id=item["chat_id"],
+            definition=item["definition"],
+        )
+
+        await mark_workflow_completed(workflow_id)
+
+        logger.info(
+            "Scheduled workflow completed: id=%s steps=%s",
+            workflow_id,
+            completed,
+        )
+
+    except WorkflowExecutionError:
+        logger.exception(
+            "Scheduled workflow failed: id=%s",
+            workflow_id,
+        )
+
+    except asyncio.CancelledError:
+        logger.warning(
+            "Scheduled workflow cancelled: id=%s",
+            workflow_id,
+        )
+        raise
+
+    except Exception:
+        logger.exception(
+            "Unexpected scheduler error: id=%s",
+            workflow_id,
+        )
 
 
 async def scheduler_loop(bot: Bot):
@@ -40,11 +105,13 @@ async def scheduler_loop(bot: Bot):
 
     while _running:
         try:
-            # Scheduled execution is not available yet.
-            # The current Workflow model has no schedule or target chat fields.
-            logger.debug(
-                "Scheduler heartbeat. Automatic execution is not configured."
-            )
+            workflows = await claim_due_workflows()
+
+            for item in workflows:
+                if not _running:
+                    break
+
+                await run_scheduled_workflow(bot, item)
 
         except asyncio.CancelledError:
             raise
@@ -74,7 +141,7 @@ async def start_scheduler(bot: Bot):
             name="shion-workflow-scheduler",
         )
 
-        logger.info("Workflow scheduler started.")
+    logger.info("Workflow scheduler started.")
 
 
 async def stop_scheduler():
@@ -82,13 +149,10 @@ async def stop_scheduler():
 
     async with _scheduler_lock:
         _running = False
-
         task = _task
         _task = None
 
-        if task is None:
-            return
-
+    if task is not None:
         if not task.done():
             task.cancel()
 
@@ -97,9 +161,9 @@ async def stop_scheduler():
         except asyncio.CancelledError:
             pass
         except Exception:
-            logger.exception("Workflow scheduler shutdown failed.")
+            logger.exception("Scheduler shutdown failed.")
 
-        logger.info("Workflow scheduler stopped.")
+    logger.info("Workflow scheduler stopped.")
 
 
 def scheduler_status() -> dict:
@@ -107,6 +171,6 @@ def scheduler_status() -> dict:
 
     return {
         "running": active,
-        "automatic_execution": False,
         "poll_interval": POLL_INTERVAL,
+        "mode": "one_time_scheduled_execution",
     }
