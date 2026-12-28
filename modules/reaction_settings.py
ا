@@ -1,66 +1,31 @@
-import json
-from pathlib import Path
-
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
 
 router = Router(name="reaction_settings")
 
-ROOT = Path(__file__).resolve().parent.parent
-SETTINGS_FILE = ROOT / "reaction_settings.json"
-
-DEFAULT_SETTINGS = {
-    "enabled": True
-}
-
-
-def load_settings():
-    if not SETTINGS_FILE.exists():
-        save_settings(DEFAULT_SETTINGS)
-        return DEFAULT_SETTINGS.copy()
-
-    try:
-        with SETTINGS_FILE.open("r", encoding="utf-8") as file:
-            data = json.load(file)
-
-        return {
-            "enabled": bool(data.get("enabled", True))
-        }
-
-    except (OSError, json.JSONDecodeError):
-        return DEFAULT_SETTINGS.copy()
-
-
-def save_settings(data):
-    with SETTINGS_FILE.open("w", encoding="utf-8") as file:
-        json.dump(data, file, ensure_ascii=False, indent=4)
+_enabled = True
 
 
 @router.message(Command("reactions_on"))
 async def reactions_on(message: Message):
-    settings = load_settings()
-    settings["enabled"] = True
-    save_settings(settings)
-    await message.answer("SHION Reactions: ENABLED ✅")
+    global _enabled
+    _enabled = True
+    await message.answer("SHION REACTIONS: ON ✅")
 
 
 @router.message(Command("reactions_off"))
 async def reactions_off(message: Message):
-    settings = load_settings()
-    settings["enabled"] = False
-    save_settings(settings)
-    await message.answer("SHION Reactions: DISABLED 🔕")
+    global _enabled
+    _enabled = False
+    await message.answer("SHION REACTIONS: OFF 🔕")
 
 
 @router.message(Command("reactions_status"))
 async def reactions_status(message: Message):
-    settings = load_settings()
-
-    status = "ENABLED ✅" if settings["enabled"] else "DISABLED 🔕"
-
-    await message.answer(f"SHION Reactions Status: {status}")
+    status = "ON ✅" if _enabled else "OFF 🔕"
+    await message.answer(f"SHION REACTIONS: {status}")
 
 
 def reactions_enabled():
-    return load_settings()["enabled"]
+    return _enabled
