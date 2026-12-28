@@ -121,17 +121,55 @@ Index(
 class Workflow(Base):
     __tablename__ = "workflows"
 
+    __table_args__ = (
+        Index(
+            "ix_workflows_enabled_scheduled",
+            "enabled",
+            "scheduled_at",
+        ),
+    )
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
     user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
     )
+
     name: Mapped[str] = mapped_column(
-        String(150), nullable=False
+        String(150),
+        nullable=False,
     )
-    definition: Mapped[dict] = mapped_column(JSON, default=dict)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    definition: Mapped[dict] = mapped_column(
+        JSON,
+        default=dict,
+    )
+
+    enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+
+    chat_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        nullable=True,
+    )
+
+    scheduled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    last_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utc_now
+        DateTime(timezone=True),
+        default=utc_now,
     )
 
 
@@ -163,10 +201,17 @@ class RadarAlert(Base):
     title: Mapped[str] = mapped_column(
         String(150), nullable=False
     )
-    condition: Mapped[dict] = mapped_column(JSON, default=dict)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    condition: Mapped[dict] = mapped_column(
+        JSON,
+        default=dict,
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utc_now
+        DateTime(timezone=True),
+        default=utc_now,
     )
 
 
@@ -181,5 +226,6 @@ class LabRecord(Base):
     input_data: Mapped[str] = mapped_column(Text)
     result: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utc_now
+        DateTime(timezone=True),
+        default=utc_now,
     )
