@@ -7,14 +7,13 @@ from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, FSInputFile
 
-from modules.reaction_settings import reactions_enabled
-
 router = Router(name="smart_reactions")
 logger = logging.getLogger("SHION_CORE.smart_reactions")
 
 ROOT = Path(__file__).resolve().parent.parent
 REACTION_COOLDOWN = 5
 
+_enabled = True
 _last_reaction = {}
 
 REACTIONS = {
@@ -97,35 +96,51 @@ def detect_sticker(text: str):
         for phrase in phrases:
             phrase = normalize_text(phrase)
 
-            if not phrase:
-                continue
-
-            pattern = r"(?<!\w)" + re.escape(phrase) + r"(?!\w)"
-
-            if re.search(pattern, normalized):
+            if phrase and re.search(
+                r"(?<!\w)" + re.escape(phrase) + r"(?!\w)",
+                normalized
+            ):
                 matches.append((len(phrase), filename))
 
     if not matches:
         return None
 
-    matches.sort(reverse=True)
-    return matches[0][1]
+    return max(matches)[1]
 
 
 async def send_shion_sticker(message: Message, filename: str):
     path = find_sticker(filename)
 
     if not path:
-        logger.error("SHION sticker not found: %s", filename)
+        logger.error("Sticker not found: %s", filename)
         return False
 
     try:
         await message.answer_sticker(FSInputFile(path))
         return True
-
     except Exception:
-        logger.exception("SHION sticker sending failed")
+        logger.exception("Sticker sending failed")
         return False
+
+
+@router.message(Command("reactions_on"))
+async def reactions_on(message: Message):
+    global _enabled
+    _enabled = True
+    await message.answer("SHION REACTIONS: ON ✅")
+
+
+@router.message(Command("reactions_off"))
+async def reactions_off(message: Message):
+    global _enabled
+    _enabled = False
+    await message.answer("SHION REACTIONS: OFF 🔕")
+
+
+@router.message(Command("reactions_status"))
+async def reactions_status(message: Message):
+    status = "ON ✅" if _enabled else "OFF 🔕"
+    await message.answer(f"SHION REACTIONS: {status}")
 
 
 @router.message(Command("shion_reaction_test"))
@@ -135,20 +150,19 @@ async def shion_reaction_test(message: Message):
         "07_love_heart.webp"
     )
 
-    if success:
-        await message.answer("SHION sticker test: SUCCESS ❤️")
-    else:
-        await message.answer(
-            "SHION sticker test: FAILED. Check Railway Deploy Logs."
-        )
+    await message.answer(
+        "SHION sticker test: SUCCESS ❤️"
+        if success
+        else "SHION sticker test: FAILED"
+    )
 
 
 @router.message(F.text & ~F.text.startswith("/"))
 async def smart_reaction_handler(message: Message):
-    if not message.from_user or message.from_user.is_bot:
+    if not _enabled:
         return
 
-    if not reactions_enabled():
+    if not message.from_user or message.from_user.is_bot:
         return
 
     filename = detect_sticker(message.text or "")
@@ -158,12 +172,9 @@ async def smart_reaction_handler(message: Message):
 
     key = (message.chat.id, message.from_user.id)
     now = time.monotonic()
-    previous = _last_reaction.get(key, 0)
 
-    if now - previous < REACTION_COOLDOWN:
+    if now - _last_reaction.get(key, 0) < REACTION_COOLDOWN:
         return
 
-    success = await send_shion_sticker(message, filename)
-
-    if success:
+    if await send_shion_sticker(message, filename):
         _last_reaction[key] = now
