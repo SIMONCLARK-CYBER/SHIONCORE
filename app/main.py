@@ -120,7 +120,7 @@ async def get_user_language(telegram_user):
         return normalize_language(user.language_code)
 
 
-async def save_user_language(telegram_user, language: str):
+async def save_user_language(telegram_user, language):
     async with SessionLocal() as session:
         user = await session.scalar(
             select(User).where(
@@ -144,7 +144,7 @@ async def save_user_language(telegram_user, language: str):
         await session.commit()
 
 
-def main_menu(language: str):
+def main_menu(language):
     modules = list(MODULE_ACTIONS.keys())
     keyboard = []
 
@@ -174,7 +174,7 @@ def main_menu(language: str):
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
-def language_menu(current_language: str):
+def language_menu(current_language):
     keyboard = []
     languages = list(SUPPORTED_LANGUAGES.items())
 
@@ -202,7 +202,7 @@ def language_menu(current_language: str):
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
-def submenu(module: str, language: str):
+def submenu(module, language):
     keyboard = []
 
     for action in MODULE_ACTIONS.get(module, []):
@@ -223,8 +223,8 @@ def submenu(module: str, language: str):
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
-async def show_graph_nodes(message: Message):
-    user_id = await get_internal_user_id(message.from_user)
+async def show_graph_nodes(message, telegram_user):
+    user_id = await get_internal_user_id(telegram_user)
 
     async with SessionLocal() as session:
         result = await session.scalars(
@@ -247,8 +247,8 @@ async def show_graph_nodes(message: Message):
     await message.answer("\n".join(lines))
 
 
-async def show_memories(message: Message):
-    user_id = await get_internal_user_id(message.from_user)
+async def show_memories(message, telegram_user):
+    user_id = await get_internal_user_id(telegram_user)
 
     async with SessionLocal() as session:
         result = await session.scalars(
@@ -275,7 +275,7 @@ async def show_memories(message: Message):
     await message.answer("\n".join(lines))
 
 
-async def process_graph_input(message: Message, state: FSMContext):
+async def process_graph_input(message, state):
     current_state = await state.get_state()
 
     if not message.text:
@@ -287,7 +287,9 @@ async def process_graph_input(message: Message, state: FSMContext):
 
     if current_state == GraphStates.waiting_node_name.state:
         if not value or len(value) > 150:
-            await message.answer("Node name must be 1 to 150 characters.")
+            await message.answer(
+                "Node name must be 1 to 150 characters."
+            )
             return
 
         async with SessionLocal() as session:
@@ -308,6 +310,7 @@ async def process_graph_input(message: Message, state: FSMContext):
                 name=value,
                 node_type="general",
             )
+
             session.add(node)
             await session.commit()
             await session.refresh(node)
@@ -343,7 +346,9 @@ async def process_graph_input(message: Message, state: FSMContext):
             )
 
             if len(result.all()) != 2:
-                await message.answer("One or both nodes were not found.")
+                await message.answer(
+                    "One or both nodes were not found."
+                )
                 return
 
             session.add(
@@ -398,7 +403,7 @@ async def process_graph_input(message: Message, state: FSMContext):
         await message.answer("Node deleted successfully.")
 
 
-async def process_memory_input(message: Message, state: FSMContext):
+async def process_memory_input(message, state):
     current_state = await state.get_state()
 
     if not message.text:
@@ -418,7 +423,9 @@ async def process_memory_input(message: Message, state: FSMContext):
         content = content.strip()
 
         if not title or not content:
-            await message.answer("Title and content cannot be empty.")
+            await message.answer(
+                "Title and content cannot be empty."
+            )
             return
 
         if len(title) > 200:
@@ -433,6 +440,7 @@ async def process_memory_input(message: Message, state: FSMContext):
                 category="general",
                 tags=[],
             )
+
             session.add(memory)
             await session.commit()
             await session.refresh(memory)
@@ -461,12 +469,14 @@ async def process_memory_input(message: Message, state: FSMContext):
             await message.answer("No matching memories found.")
         else:
             lines = ["<b>SEARCH RESULTS</b>"]
+
             for memory in memories:
                 lines.append(
                     f"\nID: {memory.id}\n"
                     f"Title: {memory.title}\n"
                     f"Content: {memory.content[:250]}"
                 )
+
             await message.answer("\n".join(lines))
 
         await state.clear()
@@ -495,6 +505,14 @@ async def process_memory_input(message: Message, state: FSMContext):
             await message.answer("Memory not found.")
 
 
+async def graph_input_handler(message, state):
+    await process_graph_input(message, state)
+
+
+async def memory_input_handler(message, state):
+    await process_memory_input(message, state)
+
+
 async def main():
     setup_logger()
 
@@ -517,6 +535,7 @@ async def main():
     @dp.callback_query(F.data == "menu:settings")
     async def settings_handler(callback: CallbackQuery):
         language = await get_user_language(callback.from_user)
+
         await callback.message.edit_text(
             t(language, "choose_language"),
             reply_markup=language_menu(language),
@@ -528,7 +547,10 @@ async def main():
         language = callback.data.split(":", 1)[1]
 
         if language not in SUPPORTED_LANGUAGES:
-            await callback.answer("Invalid language.", show_alert=True)
+            await callback.answer(
+                "Invalid language.",
+                show_alert=True,
+            )
             return
 
         await save_user_language(callback.from_user, language)
@@ -543,6 +565,7 @@ async def main():
     @dp.callback_query(F.data == "menu:home")
     async def home_handler(callback: CallbackQuery):
         language = await get_user_language(callback.from_user)
+
         await callback.message.edit_text(
             f"<b>SHION CORE</b>\n\n"
             f"{t(language, 'welcome')}\n\n"
@@ -554,8 +577,10 @@ async def main():
     @dp.callback_query(F.data == "menu:status")
     async def status_handler(callback: CallbackQuery):
         language = await get_user_language(callback.from_user)
+
         await callback.message.edit_text(
-            f"<b>{t(language, 'status')}</b>\n\nSHION CORE: ONLINE",
+            f"<b>{t(language, 'status')}</b>\n\n"
+            f"SHION CORE: ONLINE",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[[
                     InlineKeyboardButton(
@@ -573,7 +598,10 @@ async def main():
         module = callback.data.split(":", 1)[1]
 
         if module not in MODULE_ACTIONS:
-            await callback.answer("Unknown module.", show_alert=True)
+            await callback.answer(
+                "Unknown module.",
+                show_alert=True,
+            )
             return
 
         await callback.message.edit_text(
@@ -592,42 +620,76 @@ async def main():
         action = callback.data.split(":", 1)[1]
 
         if action == "create_node":
-            await state.set_state(GraphStates.waiting_node_name)
-            await callback.message.answer(t(language, "prompt_node"))
+            await state.set_state(
+                GraphStates.waiting_node_name
+            )
+            await callback.message.answer(
+                t(language, "prompt_node")
+            )
 
         elif action == "connect_nodes":
-            await state.set_state(GraphStates.waiting_connection)
-            await callback.message.answer(t(language, "prompt_connect"))
+            await state.set_state(
+                GraphStates.waiting_connection
+            )
+            await callback.message.answer(
+                t(language, "prompt_connect")
+            )
 
         elif action == "show_graph":
-            await show_graph_nodes(callback.message)
+            await show_graph_nodes(
+                callback.message,
+                callback.from_user,
+            )
 
         elif action == "delete_node":
-            await state.set_state(GraphStates.waiting_delete_id)
-            await callback.message.answer(t(language, "prompt_node_delete"))
+            await state.set_state(
+                GraphStates.waiting_delete_id
+            )
+            await callback.message.answer(
+                t(language, "prompt_node_delete")
+            )
 
         elif action == "save_memory":
-            await state.set_state(MemoryStates.waiting_save)
-            await callback.message.answer(t(language, "prompt_save"))
+            await state.set_state(
+                MemoryStates.waiting_save
+            )
+            await callback.message.answer(
+                t(language, "prompt_save")
+            )
 
         elif action == "show_memories":
-            await show_memories(callback.message)
+            await show_memories(
+                callback.message,
+                callback.from_user,
+            )
 
         elif action == "search_memory":
-            await state.set_state(MemoryStates.waiting_search)
-            await callback.message.answer(t(language, "prompt_memory_search"))
+            await state.set_state(
+                MemoryStates.waiting_search
+            )
+            await callback.message.answer(
+                t(language, "prompt_memory_search")
+            )
 
         elif action == "delete_memory":
-            await state.set_state(MemoryStates.waiting_delete)
-            await callback.message.answer(t(language, "prompt_memory_delete"))
+            await state.set_state(
+                MemoryStates.waiting_delete
+            )
+            await callback.message.answer(
+                t(language, "prompt_memory_delete")
+            )
 
         else:
             prompt_key = PROMPTS.get(action)
 
             if prompt_key:
-                await callback.message.answer(t(language, prompt_key))
+                await callback.message.answer(
+                    t(language, prompt_key)
+                )
             elif action == "download_help":
-                await callback.message.answer(t(language, "download_help"))
+                await callback.message.answer(
+                    t(language, "download_help")
+                )
             else:
                 await callback.message.answer(
                     "This action is not connected yet."
@@ -635,21 +697,37 @@ async def main():
 
         await callback.answer()
 
-    @dp.message(
+    # GRAPH FSM handlers
+    dp.message.register(
+        graph_input_handler,
         GraphStates.waiting_node_name,
+    )
+
+    dp.message.register(
+        graph_input_handler,
         GraphStates.waiting_connection,
+    )
+
+    dp.message.register(
+        graph_input_handler,
         GraphStates.waiting_delete_id,
     )
-    async def graph_input_handler(message: Message, state: FSMContext):
-        await process_graph_input(message, state)
 
-    @dp.message(
+    # MEMORY FSM handlers
+    dp.message.register(
+        memory_input_handler,
         MemoryStates.waiting_save,
+    )
+
+    dp.message.register(
+        memory_input_handler,
         MemoryStates.waiting_search,
+    )
+
+    dp.message.register(
+        memory_input_handler,
         MemoryStates.waiting_delete,
     )
-    async def memory_input_handler(message: Message, state: FSMContext):
-        await process_memory_input(message, state)
 
     try:
         await dp.start_polling(bot)
