@@ -12,6 +12,7 @@ from modules.lab import router as lab_router
 from modules.agents import router as agents_router
 from modules.system import router as system_router
 from modules.health import router as health_router
+from modules.statistics import router as statistics_router
 
 
 router = Router(name="shion_core")
@@ -28,3 +29,4 @@ router.include_router(lab_router)
 router.include_router(agents_router)
 router.include_router(system_router)
 router.include_router(health_router)
+router.include_router(statistics_router)
