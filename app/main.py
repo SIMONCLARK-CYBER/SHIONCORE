@@ -1,3 +1,4 @@
+
 import asyncio
 
 from aiogram import F
@@ -19,6 +20,10 @@ from core.logger import setup_logger
 from core.i18n import normalize_language, SUPPORTED_LANGUAGES, t
 from core.redis import init_redis, close_redis
 from core.users import get_internal_user_id
+from core.workflow_engine import (
+    execute_workflow,
+    WorkflowExecutionError,
+)
 from database.database import init_db, close_db, SessionLocal
 from database.models import (
     User,
@@ -525,9 +530,7 @@ async def workflow_create_handler(message: Message):
     parts = message.text.split(maxsplit=1)
 
     if len(parts) < 2 or not parts[1].strip():
-        await message.answer(
-            "Usage:\n/workflow_create Workflow Name"
-        )
+        await message.answer("Usage: /workflow_create Workflow Name")
         return
 
     name = parts[1].strip()
@@ -542,10 +545,9 @@ async def workflow_create_handler(message: Message):
         workflow = Workflow(
             user_id=user_id,
             name=name,
-            definition={},
+            definition={"steps": []},
             enabled=False,
         )
-
         session.add(workflow)
         await session.commit()
         await session.refresh(workflow)
@@ -593,19 +595,16 @@ async def workflows_handler(message: Message):
 async def workflow_delete_handler(message: Message):
     parts = message.text.split(maxsplit=1)
 
-    if len(parts) < 2 or not parts[1].strip().isdigit():
-        await message.answer(
-            "Usage:\n/workflow_delete ID"
-        )
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Usage: /workflow_delete ID")
         return
 
-    workflow_id = int(parts[1].strip())
     user_id = await get_internal_user_id(message.from_user)
 
     async with SessionLocal() as session:
         result = await session.execute(
             delete(Workflow).where(
-                Workflow.id == workflow_id,
+                Workflow.id == int(parts[1]),
                 Workflow.user_id == user_id,
             )
         )
@@ -618,13 +617,119 @@ async def workflow_delete_handler(message: Message):
         await message.answer("Workflow not found.")
 
 
+@dp.message(Command("workflow_enable"))
+async def workflow_enable_handler(message: Message):
+    parts = message.text.split(maxsplit=1)
+
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Usage: /workflow_enable ID")
+        return
+
+    user_id = await get_internal_user_id(message.from_user)
+
+    async with SessionLocal() as session:
+        workflow = await session.scalar(
+            select(Workflow).where(
+                Workflow.id == int(parts[1]),
+                Workflow.user_id == user_id,
+            )
+        )
+
+        if workflow is None:
+            await message.answer("Workflow not found.")
+            return
+
+        workflow.enabled = True
+        await session.commit()
+
+    await message.answer("Workflow enabled successfully.")
+
+
+@dp.message(Command("workflow_disable"))
+async def workflow_disable_handler(message: Message):
+    parts = message.text.split(maxsplit=1)
+
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Usage: /workflow_disable ID")
+        return
+
+    user_id = await get_internal_user_id(message.from_user)
+
+    async with SessionLocal() as session:
+        workflow = await session.scalar(
+            select(Workflow).where(
+                Workflow.id == int(parts[1]),
+                Workflow.user_id == user_id,
+            )
+        )
+
+        if workflow is None:
+            await message.answer("Workflow not found.")
+            return
+
+        workflow.enabled = False
+        await session.commit()
+
+    await message.answer("Workflow disabled successfully.")
+
+
+@dp.message(Command("workflow_run"))
+async def workflow_run_handler(message: Message):
+    parts = message.text.split(maxsplit=1)
+
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Usage: /workflow_run ID")
+        return
+
+    user_id = await get_internal_user_id(message.from_user)
+
+    async with SessionLocal() as session:
+        workflow = await session.scalar(
+            select(Workflow).where(
+                Workflow.id == int(parts[1]),
+                Workflow.user_id == user_id,
+            )
+        )
+
+        if workflow is None:
+            await message.answer("Workflow not found.")
+            return
+
+        if not workflow.enabled:
+            await message.answer(
+                "Workflow is disabled. Enable it first."
+            )
+            return
+
+        definition = workflow.definition
+
+    try:
+        completed = await execute_workflow(
+            bot=bot,
+            chat_id=message.chat.id,
+            definition=definition,
+        )
+
+        await message.answer(
+            f"Workflow completed successfully.\n"
+            f"Steps executed: {completed}"
+        )
+
+    except WorkflowExecutionError as error:
+        await message.answer(f"Workflow error: {error}")
+
+    except Exception:
+        await message.answer(
+            "Workflow execution failed. Check Railway logs."
+        )
+
+
 async def main():
     setup_logger()
 
     await init_db()
     await init_redis()
 
-    # FLOW commands are registered directly on dispatcher above.
     dp.include_router(router)
 
     @dp.message(CommandStart())
@@ -641,7 +746,6 @@ async def main():
     @dp.callback_query(F.data == "menu:settings")
     async def settings_handler(callback: CallbackQuery):
         language = await get_user_language(callback.from_user)
-
         await callback.message.edit_text(
             t(language, "choose_language"),
             reply_markup=language_menu(language),
@@ -653,14 +757,10 @@ async def main():
         language = callback.data.split(":", 1)[1]
 
         if language not in SUPPORTED_LANGUAGES:
-            await callback.answer(
-                "Invalid language.",
-                show_alert=True,
-            )
+            await callback.answer("Invalid language.", show_alert=True)
             return
 
         await save_user_language(callback.from_user, language)
-
         await callback.message.edit_text(
             f"{t(language, 'language_changed')}\n\n"
             f"{t(language, 'select_module')}",
@@ -671,7 +771,6 @@ async def main():
     @dp.callback_query(F.data == "menu:home")
     async def home_handler(callback: CallbackQuery):
         language = await get_user_language(callback.from_user)
-
         await callback.message.edit_text(
             f"<b>SHION CORE</b>\n\n"
             f"{t(language, 'welcome')}\n\n"
@@ -683,10 +782,8 @@ async def main():
     @dp.callback_query(F.data == "menu:status")
     async def status_handler(callback: CallbackQuery):
         language = await get_user_language(callback.from_user)
-
         await callback.message.edit_text(
-            f"<b>{t(language, 'status')}</b>\n\n"
-            f"SHION CORE: ONLINE",
+            f"<b>{t(language, 'status')}</b>\n\nSHION CORE: ONLINE",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[[
                     InlineKeyboardButton(
@@ -704,10 +801,7 @@ async def main():
         module = callback.data.split(":", 1)[1]
 
         if module not in MODULE_ACTIONS:
-            await callback.answer(
-                "Unknown module.",
-                show_alert=True,
-            )
+            await callback.answer("Unknown module.", show_alert=True)
             return
 
         await callback.message.edit_text(
@@ -718,84 +812,47 @@ async def main():
         await callback.answer()
 
     @dp.callback_query(F.data.startswith("cmd:"))
-    async def command_handler(
-        callback: CallbackQuery,
-        state: FSMContext,
-    ):
+    async def command_handler(callback: CallbackQuery, state: FSMContext):
         language = await get_user_language(callback.from_user)
         action = callback.data.split(":", 1)[1]
 
         if action == "create_node":
-            await state.set_state(
-                GraphStates.waiting_node_name
-            )
-            await callback.message.answer(
-                t(language, "prompt_node")
-            )
+            await state.set_state(GraphStates.waiting_node_name)
+            await callback.message.answer(t(language, "prompt_node"))
 
         elif action == "connect_nodes":
-            await state.set_state(
-                GraphStates.waiting_connection
-            )
-            await callback.message.answer(
-                t(language, "prompt_connect")
-            )
+            await state.set_state(GraphStates.waiting_connection)
+            await callback.message.answer(t(language, "prompt_connect"))
 
         elif action == "show_graph":
-            await show_graph_nodes(
-                callback.message,
-                callback.from_user,
-            )
+            await show_graph_nodes(callback.message, callback.from_user)
 
         elif action == "delete_node":
-            await state.set_state(
-                GraphStates.waiting_delete_id
-            )
-            await callback.message.answer(
-                t(language, "prompt_node_delete")
-            )
+            await state.set_state(GraphStates.waiting_delete_id)
+            await callback.message.answer(t(language, "prompt_node_delete"))
 
         elif action == "save_memory":
-            await state.set_state(
-                MemoryStates.waiting_save
-            )
-            await callback.message.answer(
-                t(language, "prompt_save")
-            )
+            await state.set_state(MemoryStates.waiting_save)
+            await callback.message.answer(t(language, "prompt_save"))
 
         elif action == "show_memories":
-            await show_memories(
-                callback.message,
-                callback.from_user,
-            )
+            await show_memories(callback.message, callback.from_user)
 
         elif action == "search_memory":
-            await state.set_state(
-                MemoryStates.waiting_search
-            )
-            await callback.message.answer(
-                t(language, "prompt_memory_search")
-            )
+            await state.set_state(MemoryStates.waiting_search)
+            await callback.message.answer(t(language, "prompt_memory_search"))
 
         elif action == "delete_memory":
-            await state.set_state(
-                MemoryStates.waiting_delete
-            )
-            await callback.message.answer(
-                t(language, "prompt_memory_delete")
-            )
+            await state.set_state(MemoryStates.waiting_delete)
+            await callback.message.answer(t(language, "prompt_memory_delete"))
 
         else:
             prompt_key = PROMPTS.get(action)
 
             if prompt_key:
-                await callback.message.answer(
-                    t(language, prompt_key)
-                )
+                await callback.message.answer(t(language, prompt_key))
             elif action == "download_help":
-                await callback.message.answer(
-                    t(language, "download_help")
-                )
+                await callback.message.answer(t(language, "download_help"))
             else:
                 await callback.message.answer(
                     "This action is not connected yet."
@@ -803,31 +860,13 @@ async def main():
 
         await callback.answer()
 
-    dp.message.register(
-        graph_input_handler,
-        GraphStates.waiting_node_name,
-    )
-    dp.message.register(
-        graph_input_handler,
-        GraphStates.waiting_connection,
-    )
-    dp.message.register(
-        graph_input_handler,
-        GraphStates.waiting_delete_id,
-    )
+    dp.message.register(graph_input_handler, GraphStates.waiting_node_name)
+    dp.message.register(graph_input_handler, GraphStates.waiting_connection)
+    dp.message.register(graph_input_handler, GraphStates.waiting_delete_id)
 
-    dp.message.register(
-        memory_input_handler,
-        MemoryStates.waiting_save,
-    )
-    dp.message.register(
-        memory_input_handler,
-        MemoryStates.waiting_search,
-    )
-    dp.message.register(
-        memory_input_handler,
-        MemoryStates.waiting_delete,
-    )
+    dp.message.register(memory_input_handler, MemoryStates.waiting_save)
+    dp.message.register(memory_input_handler, MemoryStates.waiting_search)
+    dp.message.register(memory_input_handler, MemoryStates.waiting_delete)
 
     try:
         await dp.start_polling(bot)
