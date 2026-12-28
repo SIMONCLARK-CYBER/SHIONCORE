@@ -1,1 +1,10 @@
 
+aiogram
+python-dotenv
+sqlalchemy
+asyncpg
+redis
+aiohttp
+pydantic
+pydantic-settings
+
