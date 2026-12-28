@@ -35,7 +35,11 @@ async def get_health_report() -> dict:
     return {
         "application": "SHION CORE",
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "status": "online" if database_ok and redis_ok else "degraded",
+        "status": (
+            "online"
+            if database_ok and redis_ok
+            else "degraded"
+        ),
         "services": {
             "database": "online" if database_ok else "offline",
             "redis": "online" if redis_ok else "offline",
