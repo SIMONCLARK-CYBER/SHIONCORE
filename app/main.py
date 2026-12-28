@@ -20,6 +20,7 @@ from core.logger import setup_logger
 from core.i18n import normalize_language, SUPPORTED_LANGUAGES, t
 from core.redis import init_redis, close_redis
 from core.users import get_internal_user_id
+from core.activity_middleware import ActivityLoggingMiddleware
 from core.workflow_engine import (
     execute_workflow,
     WorkflowExecutionError,
@@ -738,18 +739,20 @@ async def main():
     scheduler_started = False
 
     try:
-        # Initialize database
         await init_db()
         db_initialized = True
 
-        # Initialize Redis
         await init_redis()
         redis_initialized = True
 
-        # Include application routers
+        # Install activity logging at Dispatcher level.
+        # This covers root handlers and included routers.
+        activity_middleware = ActivityLoggingMiddleware()
+        dp.message.outer_middleware(activity_middleware)
+        dp.callback_query.outer_middleware(activity_middleware)
+
         dp.include_router(router)
 
-        # Start background workflow scheduler
         await start_scheduler(bot)
         scheduler_started = True
 
@@ -954,13 +957,11 @@ async def main():
         await dp.start_polling(bot)
 
     finally:
-        # Stop background services first
         if scheduler_started:
             await stop_scheduler()
 
         await stop_all_tasks()
 
-        # Close external connections
         if redis_initialized:
             await close_redis()
 
