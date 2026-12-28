@@ -1,163 +1,165 @@
 
-from aiogram import Router
-from aiogram.filters import Command
+from aiogram import Router, F
 from aiogram.types import Message
+from aiogram.filters import Command
+
 from sqlalchemy import select, delete
 
 from database.database import SessionLocal
-from database.models import User, GraphNode, GraphEdge
-
-router = Router(name="graph")
+from database.models import GraphNode, GraphEdge
 
 
-async def get_user(session, message):
-    result = await session.execute(
-        select(User).where(User.telegram_id == message.from_user.id)
-    )
-    user = result.scalar_one_or_none()
-
-    if user is None:
-        user = User(
-            telegram_id=message.from_user.id,
-            username=message.from_user.username,
-            first_name=message.from_user.first_name,
-        )
-        session.add(user)
-        await session.flush()
-
-    return user
+router = Router()
 
 
 @router.message(Command("node"))
-async def add_node(message: Message):
-    name = message.text.partition(" ")[2].strip()
+async def create_node(message: Message):
+    parts = message.text.split(maxsplit=1)
+
+    if len(parts) < 2:
+        await message.answer("Usage: /node NodeName")
+        return
+
+    name = parts[1].strip()
 
     if not name or len(name) > 150:
-        await message.answer("Usage: /node Node name")
+        await message.answer("Node name must be 1 to 150 characters.")
         return
 
     async with SessionLocal() as session:
-        async with session.begin():
-            user = await get_user(session, message)
-            result = await session.execute(
-                select(GraphNode).where(
-                    GraphNode.user_id == user.id,
-                    GraphNode.name == name,
-                )
+        existing = await session.scalar(
+            select(GraphNode).where(
+                GraphNode.user_id == message.from_user.id,
+                GraphNode.name == name,
             )
+        )
 
-            if result.scalar_one_or_none():
-                await message.answer("Node already exists.")
-                return
+        if existing:
+            await message.answer("This node already exists.")
+            return
 
-            session.add(GraphNode(user_id=user.id, name=name))
+        node = GraphNode(
+            user_id=message.from_user.id,
+            name=name,
+            node_type="general",
+        )
 
-    await message.answer(f"Node created: <b>{name}</b>")
+        session.add(node)
+        await session.commit()
+        await session.refresh(node)
+
+    await message.answer(
+        f"Node created successfully.\nID: {node.id}\nName: {node.name}"
+    )
+
+
+@router.message(Command("nodes"))
+async def show_nodes(message: Message):
+    async with SessionLocal() as session:
+        result = await session.scalars(
+            select(GraphNode)
+            .where(GraphNode.user_id == message.from_user.id)
+            .order_by(GraphNode.id.desc())
+            .limit(50)
+        )
+
+        nodes = result.all()
+
+    if not nodes:
+        await message.answer("No nodes found.")
+        return
+
+    lines = ["<b>GRAPH NODES</b>"]
+
+    for node in nodes:
+        lines.append(f"• ID: {node.id} | {node.name}")
+
+    await message.answer("\n".join(lines))
+
+
+@router.message(Command("delete_node"))
+async def delete_node(message: Message):
+    parts = message.text.split(maxsplit=1)
+
+    if len(parts) < 2 or not parts[1].isdigit():
+        await message.answer("Usage: /delete_node NodeID")
+        return
+
+    node_id = int(parts[1])
+
+    async with SessionLocal() as session:
+        node = await session.scalar(
+            select(GraphNode).where(
+                GraphNode.id == node_id,
+                GraphNode.user_id == message.from_user.id,
+            )
+        )
+
+        if not node:
+            await message.answer("Node not found.")
+            return
+
+        await session.execute(
+            delete(GraphEdge).where(
+                GraphEdge.user_id == message.from_user.id,
+                (
+                    (GraphEdge.source_id == node_id)
+                    | (GraphEdge.target_id == node_id)
+                ),
+            )
+        )
+
+        await session.delete(node)
+        await session.commit()
+
+    await message.answer("Node deleted successfully.")
 
 
 @router.message(Command("connect"))
 async def connect_nodes(message: Message):
     parts = message.text.split(maxsplit=2)
 
-    if len(parts) != 3:
-        await message.answer("Usage: /connect FirstNode SecondNode")
+    if len(parts) < 3:
+        await message.answer(
+            "Usage: /connect SourceNodeID TargetNodeID"
+        )
         return
 
-    source_name, target_name = parts[1], parts[2]
+    if not parts[1].isdigit() or not parts[2].isdigit():
+        await message.answer("Both node IDs must be numbers.")
+        return
+
+    source_id = int(parts[1])
+    target_id = int(parts[2])
+
+    if source_id == target_id:
+        await message.answer("A node cannot connect to itself.")
+        return
 
     async with SessionLocal() as session:
-        async with session.begin():
-            user = await get_user(session, message)
-
-            result = await session.execute(
-                select(GraphNode).where(
-                    GraphNode.user_id == user.id,
-                    GraphNode.name.in_([source_name, target_name]),
-                )
+        nodes = await session.scalars(
+            select(GraphNode).where(
+                GraphNode.user_id == message.from_user.id,
+                GraphNode.id.in_([source_id, target_id]),
             )
-            nodes = {node.name: node for node in result.scalars().all()}
-
-            if source_name not in nodes or target_name not in nodes:
-                await message.answer("Create both nodes first using /node.")
-                return
-
-            session.add(GraphEdge(
-                user_id=user.id,
-                source_id=nodes[source_name].id,
-                target_id=nodes[target_name].id,
-                relation="related",
-            ))
-
-    await message.answer(f"Connected: {source_name} → {target_name}")
-
-
-@router.message(Command("graph"))
-async def show_graph(message: Message):
-    async with SessionLocal() as session:
-        user = await get_user(session, message)
-
-        nodes_result = await session.execute(
-            select(GraphNode).where(GraphNode.user_id == user.id)
-        )
-        nodes = nodes_result.scalars().all()
-
-        edges_result = await session.execute(
-            select(GraphEdge).where(GraphEdge.user_id == user.id)
-        )
-        edges = edges_result.scalars().all()
-
-    if not nodes:
-        await message.answer("Graph is empty. Use /node to create one.")
-        return
-
-    node_map = {node.id: node.name for node in nodes}
-    lines = ["<b>KNOWLEDGE GRAPH</b>\n", "<b>NODES</b>"]
-
-    for node in nodes:
-        lines.append(f"• {node.name}")
-
-    lines.append("\n<b>CONNECTIONS</b>")
-    for edge in edges:
-        lines.append(
-            f"• {node_map.get(edge.source_id, '?')} "
-            f"→ {node_map.get(edge.target_id, '?')}"
         )
 
-    if not edges:
-        lines.append("No connections.")
+        found = nodes.all()
 
-    await message.answer("\n".join(lines))
+        if len(found) != 2:
+            await message.answer("One or both nodes were not found.")
+            return
 
+        edge = GraphEdge(
+            user_id=message.from_user.id,
+            source_id=source_id,
+            target_id=target_id,
+            relation="related",
+        )
 
-@router.message(Command("node_delete"))
-async def delete_node(message: Message):
-    parts = message.text.split(maxsplit=1)
-
-    if len(parts) != 2 or not parts[1].isdigit():
-        await message.answer("Usage: /node_delete ID")
-        return
-
-    async with SessionLocal() as session:
-        async with session.begin():
-            user = await get_user(session, message)
-            result = await session.execute(
-                delete(GraphNode).where(
-                    GraphNode.id == int(parts[1]),
-                    GraphNode.user_id == user.id,
-                )
-            )
+        session.add(edge)
+        await session.commit()
 
     await message.answer(
-        "Node deleted." if result.rowcount else "Node not found."
-    )
-
-
-@router.message(Command("graph_help"))
-async def graph_help(message: Message):
-    await message.answer(
-        "<b>GRAPH MODULE</b>\n\n"
-        "/node Name — Create node\n"
-        "/connect First Second — Connect nodes\n"
-        "/graph — Show graph\n"
-        "/node_delete ID — Delete node"
+        f"Connection created: {source_id} → {target_id}"
     )
