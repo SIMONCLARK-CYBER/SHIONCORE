@@ -21,13 +21,19 @@ from core.logger import setup_logger
 from core.i18n import normalize_language, SUPPORTED_LANGUAGES, t
 from core.redis import init_redis, close_redis
 from database.database import init_db, close_db, SessionLocal
-from database.models import User, GraphNode, GraphEdge
+from database.models import User, GraphNode, GraphEdge, Memory
 
 
 class GraphStates(StatesGroup):
     waiting_node_name = State()
     waiting_connection = State()
     waiting_delete_id = State()
+
+
+class MemoryStates(StatesGroup):
+    waiting_save = State()
+    waiting_search = State()
+    waiting_delete = State()
 
 
 MODULE_ACTIONS = {
@@ -69,9 +75,6 @@ MODULE_ACTIONS = {
 
 
 PROMPTS = {
-    "save_memory": "prompt_save",
-    "search_memory": "prompt_memory_search",
-    "delete_memory": "prompt_memory_delete",
     "create_workflow": "prompt_flow_create",
     "delete_workflow": "prompt_flow_delete",
     "save_item": "prompt_vault_save",
@@ -88,9 +91,7 @@ async def get_user_language(telegram_user):
 
     async with SessionLocal() as session:
         user = await session.scalar(
-            select(User).where(
-                User.telegram_id == telegram_user.id
-            )
+            select(User).where(User.telegram_id == telegram_user.id)
         )
 
         if user is None:
@@ -214,7 +215,7 @@ def submenu(module: str, language: str):
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
-async def show_graph_nodes(message: Message, language: str):
+async def show_graph_nodes(message: Message):
     async with SessionLocal() as session:
         result = await session.scalars(
             select(GraphNode)
@@ -236,6 +237,32 @@ async def show_graph_nodes(message: Message, language: str):
     await message.answer("\n".join(lines))
 
 
+async def show_memories(message: Message):
+    async with SessionLocal() as session:
+        result = await session.scalars(
+            select(Memory)
+            .where(Memory.user_id == message.from_user.id)
+            .order_by(Memory.id.desc())
+            .limit(30)
+        )
+        memories = result.all()
+
+    if not memories:
+        await message.answer("You have no saved memories.")
+        return
+
+    lines = ["<b>YOUR MEMORIES</b>"]
+
+    for memory in memories:
+        lines.append(
+            f"\n<b>ID:</b> {memory.id}\n"
+            f"<b>Title:</b> {memory.title}\n"
+            f"<b>Content:</b> {memory.content[:250]}"
+        )
+
+    await message.answer("\n".join(lines))
+
+
 async def process_graph_input(message: Message, state: FSMContext):
     current_state = await state.get_state()
 
@@ -243,7 +270,6 @@ async def process_graph_input(message: Message, state: FSMContext):
         await message.answer("Please send text.")
         return
 
-    language = await get_user_language(message.from_user)
     value = message.text.strip()
 
     if current_state == GraphStates.waiting_node_name.state:
@@ -284,7 +310,7 @@ async def process_graph_input(message: Message, state: FSMContext):
         parts = value.split()
 
         if len(parts) != 2 or not all(x.isdigit() for x in parts):
-            await message.answer("Send two numeric node IDs, separated by a space.")
+            await message.answer("Send two numeric node IDs separated by a space.")
             return
 
         source_id, target_id = map(int, parts)
@@ -305,13 +331,14 @@ async def process_graph_input(message: Message, state: FSMContext):
                 await message.answer("One or both nodes were not found.")
                 return
 
-            edge = GraphEdge(
-                user_id=message.from_user.id,
-                source_id=source_id,
-                target_id=target_id,
-                relation="related",
+            session.add(
+                GraphEdge(
+                    user_id=message.from_user.id,
+                    source_id=source_id,
+                    target_id=target_id,
+                    relation="related",
+                )
             )
-            session.add(edge)
             await session.commit()
 
         await state.clear()
@@ -356,6 +383,102 @@ async def process_graph_input(message: Message, state: FSMContext):
         await message.answer("Node deleted successfully.")
 
 
+async def process_memory_input(message: Message, state: FSMContext):
+    current_state = await state.get_state()
+
+    if not message.text:
+        await message.answer("Please send text.")
+        return
+
+    value = message.text.strip()
+
+    if current_state == MemoryStates.waiting_save.state:
+        if "|" not in value:
+            await message.answer("Format: Title | Content")
+            return
+
+        title, content = value.split("|", 1)
+        title = title.strip()
+        content = content.strip()
+
+        if not title or not content:
+            await message.answer("Title and content cannot be empty.")
+            return
+
+        if len(title) > 200:
+            await message.answer("Title is too long.")
+            return
+
+        async with SessionLocal() as session:
+            memory = Memory(
+                user_id=message.from_user.id,
+                title=title,
+                content=content,
+                category="general",
+                tags=[],
+            )
+            session.add(memory)
+            await session.commit()
+            await session.refresh(memory)
+            memory_id = memory.id
+
+        await state.clear()
+        await message.answer(
+            f"Memory saved successfully.\nID: {memory_id}"
+        )
+        return
+
+    if current_state == MemoryStates.waiting_search.state:
+        async with SessionLocal() as session:
+            result = await session.scalars(
+                select(Memory).where(
+                    Memory.user_id == message.from_user.id,
+                    (
+                        Memory.title.ilike(f"%{value}%")
+                        | Memory.content.ilike(f"%{value}%")
+                    ),
+                ).order_by(Memory.id.desc()).limit(20)
+            )
+            memories = result.all()
+
+        if not memories:
+            await message.answer("No matching memories found.")
+        else:
+            lines = ["<b>SEARCH RESULTS</b>"]
+            for memory in memories:
+                lines.append(
+                    f"\nID: {memory.id}\n"
+                    f"Title: {memory.title}\n"
+                    f"Content: {memory.content[:250]}"
+                )
+            await message.answer("\n".join(lines))
+
+        await state.clear()
+        return
+
+    if current_state == MemoryStates.waiting_delete.state:
+        if not value.isdigit():
+            await message.answer("Send a numeric memory ID.")
+            return
+
+        async with SessionLocal() as session:
+            result = await session.execute(
+                delete(Memory).where(
+                    Memory.id == int(value),
+                    Memory.user_id == message.from_user.id,
+                )
+            )
+            await session.commit()
+            deleted = result.rowcount
+
+        await state.clear()
+
+        if deleted:
+            await message.answer("Memory deleted successfully.")
+        else:
+            await message.answer("Memory not found.")
+
+
 async def main():
     setup_logger()
 
@@ -380,7 +503,6 @@ async def main():
     @dp.callback_query(F.data == "menu:settings")
     async def settings_handler(callback: CallbackQuery):
         language = await get_user_language(callback.from_user)
-
         await callback.message.edit_text(
             t(language, "choose_language"),
             reply_markup=language_menu(language),
@@ -407,7 +529,6 @@ async def main():
     @dp.callback_query(F.data == "menu:home")
     async def home_handler(callback: CallbackQuery):
         language = await get_user_language(callback.from_user)
-
         await callback.message.edit_text(
             f"<b>SHION CORE</b>\n\n"
             f"{t(language, 'welcome')}\n\n"
@@ -419,7 +540,6 @@ async def main():
     @dp.callback_query(F.data == "menu:status")
     async def status_handler(callback: CallbackQuery):
         language = await get_user_language(callback.from_user)
-
         await callback.message.edit_text(
             f"<b>{t(language, 'status')}</b>\n\nSHION CORE: ONLINE",
             reply_markup=InlineKeyboardMarkup(
@@ -466,15 +586,29 @@ async def main():
             await callback.message.answer(t(language, "prompt_connect"))
 
         elif action == "show_graph":
-            await show_graph_nodes(callback.message, language)
+            await show_graph_nodes(callback.message)
 
         elif action == "delete_node":
             await state.set_state(GraphStates.waiting_delete_id)
             await callback.message.answer(t(language, "prompt_node_delete"))
 
+        elif action == "save_memory":
+            await state.set_state(MemoryStates.waiting_save)
+            await callback.message.answer(t(language, "prompt_save"))
+
+        elif action == "show_memories":
+            await show_memories(callback.message)
+
+        elif action == "search_memory":
+            await state.set_state(MemoryStates.waiting_search)
+            await callback.message.answer(t(language, "prompt_memory_search"))
+
+        elif action == "delete_memory":
+            await state.set_state(MemoryStates.waiting_delete)
+            await callback.message.answer(t(language, "prompt_memory_delete"))
+
         else:
             prompt_key = PROMPTS.get(action)
-
             if prompt_key:
                 await callback.message.answer(t(language, prompt_key))
             elif action == "download_help":
@@ -484,11 +618,21 @@ async def main():
 
         await callback.answer()
 
-    @dp.message(GraphStates.waiting_node_name)
-    @dp.message(GraphStates.waiting_connection)
-    @dp.message(GraphStates.waiting_delete_id)
+    @dp.message(
+        GraphStates.waiting_node_name,
+        GraphStates.waiting_connection,
+        GraphStates.waiting_delete_id,
+    )
     async def graph_input_handler(message: Message, state: FSMContext):
         await process_graph_input(message, state)
+
+    @dp.message(
+        MemoryStates.waiting_save,
+        MemoryStates.waiting_search,
+        MemoryStates.waiting_delete,
+    )
+    async def memory_input_handler(message: Message, state: FSMContext):
+        await process_memory_input(message, state)
 
     try:
         await dp.start_polling(bot)
