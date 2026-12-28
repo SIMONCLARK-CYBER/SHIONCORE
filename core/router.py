@@ -10,3 +10,5 @@ router = Router(name="shion_core")
 router.include_router(flow_router)
 router.include_router(workflow_status_router)
 router.include_router(workflow_details_router)
+from modules.workflow_rename import router as workflow_rename_router
+router.include_router(workflow_rename_router)
