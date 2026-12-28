@@ -1,8 +1,7 @@
-
 import asyncio
 
 from aiogram import F
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandStart, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -21,7 +20,13 @@ from core.i18n import normalize_language, SUPPORTED_LANGUAGES, t
 from core.redis import init_redis, close_redis
 from core.users import get_internal_user_id
 from database.database import init_db, close_db, SessionLocal
-from database.models import User, GraphNode, GraphEdge, Memory
+from database.models import (
+    User,
+    GraphNode,
+    GraphEdge,
+    Memory,
+    Workflow,
+)
 
 
 class GraphStates(StatesGroup):
@@ -513,12 +518,113 @@ async def memory_input_handler(message, state):
     await process_memory_input(message, state)
 
 
+# ---------------- FLOW COMMANDS ----------------
+
+@dp.message(Command("workflow_create"))
+async def workflow_create_handler(message: Message):
+    parts = message.text.split(maxsplit=1)
+
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer(
+            "Usage:\n/workflow_create Workflow Name"
+        )
+        return
+
+    name = parts[1].strip()
+
+    if len(name) > 150:
+        await message.answer("Workflow name is too long.")
+        return
+
+    user_id = await get_internal_user_id(message.from_user)
+
+    async with SessionLocal() as session:
+        workflow = Workflow(
+            user_id=user_id,
+            name=name,
+            definition={},
+            enabled=False,
+        )
+
+        session.add(workflow)
+        await session.commit()
+        await session.refresh(workflow)
+        workflow_id = workflow.id
+
+    await message.answer(
+        f"Workflow created successfully.\n"
+        f"ID: {workflow_id}\n"
+        f"Name: {name}\n"
+        f"Status: Disabled"
+    )
+
+
+@dp.message(Command("workflows"))
+async def workflows_handler(message: Message):
+    user_id = await get_internal_user_id(message.from_user)
+
+    async with SessionLocal() as session:
+        result = await session.scalars(
+            select(Workflow)
+            .where(Workflow.user_id == user_id)
+            .order_by(Workflow.id.desc())
+            .limit(50)
+        )
+        workflows = result.all()
+
+    if not workflows:
+        await message.answer("No workflows found.")
+        return
+
+    lines = ["<b>YOUR WORKFLOWS</b>"]
+
+    for workflow in workflows:
+        status = "Enabled" if workflow.enabled else "Disabled"
+        lines.append(
+            f"\nID: {workflow.id}\n"
+            f"Name: {workflow.name}\n"
+            f"Status: {status}"
+        )
+
+    await message.answer("\n".join(lines))
+
+
+@dp.message(Command("workflow_delete"))
+async def workflow_delete_handler(message: Message):
+    parts = message.text.split(maxsplit=1)
+
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await message.answer(
+            "Usage:\n/workflow_delete ID"
+        )
+        return
+
+    workflow_id = int(parts[1].strip())
+    user_id = await get_internal_user_id(message.from_user)
+
+    async with SessionLocal() as session:
+        result = await session.execute(
+            delete(Workflow).where(
+                Workflow.id == workflow_id,
+                Workflow.user_id == user_id,
+            )
+        )
+        await session.commit()
+        deleted = result.rowcount
+
+    if deleted:
+        await message.answer("Workflow deleted successfully.")
+    else:
+        await message.answer("Workflow not found.")
+
+
 async def main():
     setup_logger()
 
     await init_db()
     await init_redis()
 
+    # FLOW commands are registered directly on dispatcher above.
     dp.include_router(router)
 
     @dp.message(CommandStart())
@@ -697,33 +803,27 @@ async def main():
 
         await callback.answer()
 
-    # GRAPH FSM handlers
     dp.message.register(
         graph_input_handler,
         GraphStates.waiting_node_name,
     )
-
     dp.message.register(
         graph_input_handler,
         GraphStates.waiting_connection,
     )
-
     dp.message.register(
         graph_input_handler,
         GraphStates.waiting_delete_id,
     )
 
-    # MEMORY FSM handlers
     dp.message.register(
         memory_input_handler,
         MemoryStates.waiting_save,
     )
-
     dp.message.register(
         memory_input_handler,
         MemoryStates.waiting_search,
     )
-
     dp.message.register(
         memory_input_handler,
         MemoryStates.waiting_delete,
