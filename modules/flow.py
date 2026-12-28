@@ -1,6 +1,7 @@
 
 import html
 import logging
+import math
 from datetime import datetime, timezone
 
 from aiogram import Router
@@ -69,6 +70,7 @@ def validate_steps(steps):
             if (
                 not isinstance(seconds, (int, float))
                 or isinstance(seconds, bool)
+                or not math.isfinite(seconds)
                 or not 0 <= seconds <= MAX_DELAY
             ):
                 return False
@@ -84,9 +86,7 @@ async def create_workflow(message: Message):
     parts = message.text.split(maxsplit=1)
 
     if len(parts) < 2 or not parts[1].strip():
-        await message.answer(
-            "Usage: /workflow_create Workflow Name"
-        )
+        await message.answer("Usage: /workflow_create Workflow Name")
         return
 
     name = parts[1].strip()
@@ -108,11 +108,10 @@ async def create_workflow(message: Message):
         session.add(workflow)
         await session.commit()
         await session.refresh(workflow)
-
         workflow_id = workflow.id
 
     await message.answer(
-        f"Workflow created successfully.\n"
+        "Workflow created successfully.\n"
         f"ID: {workflow_id}\n"
         f"Name: {html.escape(name)}\n\n"
         f"Add a message with:\n"
@@ -192,7 +191,11 @@ async def add_message(message: Message):
             await message.answer("Workflow not found.")
             return
 
-        definition = workflow.definition or {}
+        definition = (
+            workflow.definition
+            if isinstance(workflow.definition, dict)
+            else {}
+        )
         steps = get_steps(definition)
 
         if len(steps) >= MAX_STEPS:
@@ -214,7 +217,7 @@ async def add_message(message: Message):
         await session.commit()
 
     await message.answer(
-        f"Message step added.\n"
+        "Message step added.\n"
         f"Workflow: {workflow_id}\n"
         f"Steps: {len(steps)}"
     )
@@ -238,7 +241,7 @@ async def add_delay(message: Message):
         await message.answer("Seconds must be a number.")
         return
 
-    if not 0 <= seconds <= MAX_DELAY:
+    if not math.isfinite(seconds) or not 0 <= seconds <= MAX_DELAY:
         await message.answer(
             f"Delay must be between 0 and {MAX_DELAY} seconds."
         )
@@ -258,7 +261,11 @@ async def add_delay(message: Message):
             await message.answer("Workflow not found.")
             return
 
-        definition = workflow.definition or {}
+        definition = (
+            workflow.definition
+            if isinstance(workflow.definition, dict)
+            else {}
+        )
         steps = get_steps(definition)
 
         if len(steps) >= MAX_STEPS:
@@ -280,7 +287,7 @@ async def add_delay(message: Message):
         await session.commit()
 
     await message.answer(
-        f"Delay step added.\n"
+        "Delay step added.\n"
         f"Workflow: {workflow_id}\n"
         f"Steps: {len(steps)}"
     )
@@ -332,6 +339,9 @@ async def show_steps(message: Message):
                     f"{index}. DELAY: "
                     f"{step.get('seconds')} seconds"
                 )
+
+            else:
+                lines.append(f"{index}. Invalid step")
 
     await message.answer("\n".join(lines))
 
@@ -604,9 +614,7 @@ async def run_workflow(message: Message):
         return
 
     if not validate_steps(get_steps(definition)):
-        await message.answer(
-            "Workflow has no valid steps."
-        )
+        await message.answer("Workflow has no valid steps.")
         return
 
     await message.answer("Workflow execution started.")
