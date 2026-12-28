@@ -2,10 +2,9 @@
 from aiogram import Router
 
 from modules.flow import router as flow_router
-from core.workflow_commands import register_workflow_commands
+from modules.workflow_status import router as workflow_status_router
 
 router = Router(name="shion_core")
 
 router.include_router(flow_router)
-
-router.startup.register(register_workflow_commands)
+router.include_router(workflow_status_router)
