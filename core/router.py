@@ -5,6 +5,7 @@ from core.error_handler import router as error_router
 
 from modules.health import router as health_router
 from modules.statistics import router as statistics_router
+from modules.users import router as users_router
 
 from modules.graph import router as graph_router
 from modules.download import router as download_router
@@ -24,6 +25,7 @@ router.include_router(error_router)
 # Priority commands
 router.include_router(health_router)
 router.include_router(statistics_router)
+router.include_router(users_router)
 
 # Main modules
 router.include_router(graph_router)
