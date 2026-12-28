@@ -8,14 +8,12 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
 from sqlalchemy import select, delete
+from sqlalchemy.orm.attributes import flag_modified
 
 from database.database import SessionLocal
 from database.models import Workflow
 from core.users import get_internal_user_id
-from core.workflow_engine import (
-    execute_workflow,
-    WorkflowExecutionError,
-)
+from core.workflow_engine import execute_workflow, WorkflowExecutionError
 
 router = Router(name="flow")
 logger = logging.getLogger("SHION_CORE.flow")
@@ -25,28 +23,22 @@ MAX_MESSAGE_LENGTH = 4000
 MAX_DELAY = 10
 
 
-def parse_workflow_id(text: str):
-    parts = text.split(maxsplit=1)
-
+def parse_workflow_id(text):
+    parts = (text or "").split(maxsplit=1)
     if len(parts) != 2 or not parts[1].strip().isdigit():
         return None
-
     return int(parts[1].strip())
 
 
 def get_steps(definition):
     if not isinstance(definition, dict):
         return []
-
     steps = definition.get("steps", [])
     return steps if isinstance(steps, list) else []
 
 
 def validate_steps(steps):
-    if not isinstance(steps, list):
-        return False
-
-    if not steps or len(steps) > MAX_STEPS:
+    if not isinstance(steps, list) or not steps or len(steps) > MAX_STEPS:
         return False
 
     for step in steps:
@@ -57,24 +49,20 @@ def validate_steps(steps):
 
         if step_type == "send_message":
             content = step.get("text")
-
             if not isinstance(content, str) or not content.strip():
                 return False
-
             if len(content) > MAX_MESSAGE_LENGTH:
                 return False
 
         elif step_type == "delay":
             seconds = step.get("seconds")
-
             if (
-                not isinstance(seconds, (int, float))
-                or isinstance(seconds, bool)
+                isinstance(seconds, bool)
+                or not isinstance(seconds, (int, float))
                 or not math.isfinite(seconds)
                 or not 0 <= seconds <= MAX_DELAY
             ):
                 return False
-
         else:
             return False
 
@@ -83,14 +71,12 @@ def validate_steps(steps):
 
 @router.message(Command("workflow_create"))
 async def create_workflow(message: Message):
-    parts = message.text.split(maxsplit=1)
-
+    parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
         await message.answer("Usage: /workflow_create Workflow Name")
         return
 
     name = parts[1].strip()
-
     if len(name) > 150:
         await message.answer("Workflow name is too long.")
         return
@@ -104,7 +90,6 @@ async def create_workflow(message: Message):
             definition={"steps": []},
             enabled=False,
         )
-
         session.add(workflow)
         await session.commit()
         await session.refresh(workflow)
@@ -137,16 +122,12 @@ async def show_workflows(message: Message):
         return
 
     lines = ["<b>YOUR WORKFLOWS</b>"]
-
     for item in workflows:
         status = "Enabled" if item.enabled else "Disabled"
-
         scheduled = (
             item.scheduled_at.isoformat()
-            if item.scheduled_at
-            else "Not scheduled"
+            if item.scheduled_at else "Not scheduled"
         )
-
         lines.append(
             f"\n<b>ID:</b> {item.id}\n"
             f"<b>Name:</b> {html.escape(item.name)}\n"
@@ -155,13 +136,12 @@ async def show_workflows(message: Message):
             f"<b>Schedule:</b> {html.escape(scheduled)}"
         )
 
-    await message.answer("\n".join(lines))
+    await message.answer("\n".join(lines), parse_mode="HTML")
 
 
 @router.message(Command("workflow_add_message"))
 async def add_message(message: Message):
-    parts = message.text.split(maxsplit=2)
-
+    parts = (message.text or "").split(maxsplit=2)
     if len(parts) != 3 or not parts[1].isdigit():
         await message.answer(
             "Usage: /workflow_add_message ID Your message"
@@ -184,7 +164,7 @@ async def add_message(message: Message):
             select(Workflow).where(
                 Workflow.id == workflow_id,
                 Workflow.user_id == user_id,
-            )
+            ).with_for_update()
         )
 
         if workflow is None:
@@ -192,45 +172,38 @@ async def add_message(message: Message):
             return
 
         definition = (
-            workflow.definition
-            if isinstance(workflow.definition, dict)
-            else {}
+            dict(workflow.definition)
+            if isinstance(workflow.definition, dict) else {}
         )
-        steps = get_steps(definition)
+        steps = list(get_steps(definition))
 
         if len(steps) >= MAX_STEPS:
-            await message.answer(
-                f"Maximum {MAX_STEPS} steps allowed."
-            )
+            await message.answer(f"Maximum {MAX_STEPS} steps allowed.")
             return
 
-        steps.append({
-            "type": "send_message",
-            "text": content,
-        })
+        steps.append({"type": "send_message", "text": content})
+        definition["steps"] = steps
 
-        workflow.definition = {
-            **definition,
-            "steps": steps,
-        }
+        workflow.definition = definition
+        flag_modified(workflow, "definition")
 
         await session.commit()
+        await session.refresh(workflow)
+
+        saved_count = len(get_steps(workflow.definition))
 
     await message.answer(
-        "Message step added.\n"
+        "Message step saved.\n"
         f"Workflow: {workflow_id}\n"
-        f"Steps: {len(steps)}"
+        f"Saved steps: {saved_count}"
     )
 
 
 @router.message(Command("workflow_add_delay"))
 async def add_delay(message: Message):
-    parts = message.text.split(maxsplit=2)
-
+    parts = (message.text or "").split(maxsplit=2)
     if len(parts) != 3 or not parts[1].isdigit():
-        await message.answer(
-            "Usage: /workflow_add_delay ID SECONDS"
-        )
+        await message.answer("Usage: /workflow_add_delay ID SECONDS")
         return
 
     workflow_id = int(parts[1])
@@ -254,7 +227,7 @@ async def add_delay(message: Message):
             select(Workflow).where(
                 Workflow.id == workflow_id,
                 Workflow.user_id == user_id,
-            )
+            ).with_for_update()
         )
 
         if workflow is None:
@@ -262,41 +235,36 @@ async def add_delay(message: Message):
             return
 
         definition = (
-            workflow.definition
-            if isinstance(workflow.definition, dict)
-            else {}
+            dict(workflow.definition)
+            if isinstance(workflow.definition, dict) else {}
         )
-        steps = get_steps(definition)
+        steps = list(get_steps(definition))
 
         if len(steps) >= MAX_STEPS:
-            await message.answer(
-                f"Maximum {MAX_STEPS} steps allowed."
-            )
+            await message.answer(f"Maximum {MAX_STEPS} steps allowed.")
             return
 
-        steps.append({
-            "type": "delay",
-            "seconds": seconds,
-        })
+        steps.append({"type": "delay", "seconds": seconds})
+        definition["steps"] = steps
 
-        workflow.definition = {
-            **definition,
-            "steps": steps,
-        }
+        workflow.definition = definition
+        flag_modified(workflow, "definition")
 
         await session.commit()
+        await session.refresh(workflow)
+
+        saved_count = len(get_steps(workflow.definition))
 
     await message.answer(
-        "Delay step added.\n"
+        "Delay step saved.\n"
         f"Workflow: {workflow_id}\n"
-        f"Steps: {len(steps)}"
+        f"Saved steps: {saved_count}"
     )
 
 
 @router.message(Command("workflow_steps"))
 async def show_steps(message: Message):
     workflow_id = parse_workflow_id(message.text)
-
     if workflow_id is None:
         await message.answer("Usage: /workflow_steps ID")
         return
@@ -322,38 +290,27 @@ async def show_steps(message: Message):
             return
 
         lines = [f"<b>WORKFLOW #{workflow_id}</b>"]
-
         for index, step in enumerate(steps, 1):
             if not isinstance(step, dict):
                 lines.append(f"{index}. Invalid step")
-                continue
-
-            if step.get("type") == "send_message":
-                content = html.escape(
-                    str(step.get("text", ""))
-                )
+            elif step.get("type") == "send_message":
+                content = html.escape(str(step.get("text", "")))
                 lines.append(f"{index}. MESSAGE: {content}")
-
             elif step.get("type") == "delay":
                 lines.append(
-                    f"{index}. DELAY: "
-                    f"{step.get('seconds')} seconds"
+                    f"{index}. DELAY: {step.get('seconds')} seconds"
                 )
-
             else:
                 lines.append(f"{index}. Invalid step")
 
-    await message.answer("\n".join(lines))
+    await message.answer("\n".join(lines), parse_mode="HTML")
 
 
 @router.message(Command("workflow_clear_steps"))
 async def clear_steps(message: Message):
     workflow_id = parse_workflow_id(message.text)
-
     if workflow_id is None:
-        await message.answer(
-            "Usage: /workflow_clear_steps ID"
-        )
+        await message.answer("Usage: /workflow_clear_steps ID")
         return
 
     user_id = await get_internal_user_id(message.from_user)
@@ -365,16 +322,15 @@ async def clear_steps(message: Message):
                 Workflow.user_id == user_id,
             )
         )
-
         if workflow is None:
             await message.answer("Workflow not found.")
             return
 
         workflow.definition = {"steps": []}
+        flag_modified(workflow, "definition")
         workflow.enabled = False
         workflow.scheduled_at = None
         workflow.chat_id = None
-
         await session.commit()
 
     await message.answer(
@@ -386,7 +342,6 @@ async def clear_steps(message: Message):
 @router.message(Command("workflow_enable"))
 async def enable_workflow(message: Message):
     workflow_id = parse_workflow_id(message.text)
-
     if workflow_id is None:
         await message.answer("Usage: /workflow_enable ID")
         return
@@ -400,7 +355,6 @@ async def enable_workflow(message: Message):
                 Workflow.user_id == user_id,
             )
         )
-
         if workflow is None:
             await message.answer("Workflow not found.")
             return
@@ -421,7 +375,6 @@ async def enable_workflow(message: Message):
 @router.message(Command("workflow_disable"))
 async def disable_workflow(message: Message):
     workflow_id = parse_workflow_id(message.text)
-
     if workflow_id is None:
         await message.answer("Usage: /workflow_disable ID")
         return
@@ -435,7 +388,6 @@ async def disable_workflow(message: Message):
                 Workflow.user_id == user_id,
             )
         )
-
         if workflow is None:
             await message.answer("Workflow not found.")
             return
@@ -448,40 +400,27 @@ async def disable_workflow(message: Message):
 
 @router.message(Command("workflow_schedule"))
 async def schedule_workflow(message: Message):
-    parts = message.text.split(maxsplit=2)
-
+    parts = (message.text or "").split(maxsplit=2)
     if len(parts) != 3 or not parts[1].isdigit():
         await message.answer(
-            "Usage:\n"
-            "/workflow_schedule ID YYYY-MM-DDTHH:MM:SS+01:00\n\n"
-            "Example:\n"
-            "/workflow_schedule 1 2026-12-29T18:00:00+01:00"
+            "Usage: /workflow_schedule ID YYYY-MM-DDTHH:MM:SS+01:00"
         )
         return
 
     workflow_id = int(parts[1])
-
     try:
         scheduled_at = datetime.fromisoformat(parts[2])
     except ValueError:
-        await message.answer(
-            "Invalid date format. Use ISO 8601 with timezone."
-        )
+        await message.answer("Invalid ISO 8601 date.")
         return
 
     if scheduled_at.tzinfo is None or scheduled_at.utcoffset() is None:
-        await message.answer(
-            "Timezone is required.\n"
-            "Example: 2026-12-29T18:00:00+01:00"
-        )
+        await message.answer("Timezone is required.")
         return
 
     scheduled_at = scheduled_at.astimezone(timezone.utc)
-
     if scheduled_at <= datetime.now(timezone.utc):
-        await message.answer(
-            "Scheduled time must be in the future."
-        )
+        await message.answer("Scheduled time must be in the future.")
         return
 
     user_id = await get_internal_user_id(message.from_user)
@@ -493,40 +432,31 @@ async def schedule_workflow(message: Message):
                 Workflow.user_id == user_id,
             )
         )
-
         if workflow is None:
             await message.answer("Workflow not found.")
             return
 
         if not validate_steps(get_steps(workflow.definition)):
-            await message.answer(
-                "This workflow has no valid steps.\n"
-                "Add steps before scheduling it."
-            )
+            await message.answer("This workflow has no valid steps.")
             return
 
         workflow.chat_id = message.chat.id
         workflow.scheduled_at = scheduled_at
         workflow.enabled = True
-
         await session.commit()
 
     await message.answer(
         "Workflow scheduled successfully.\n"
         f"ID: {workflow_id}\n"
-        f"Execution time (UTC): "
-        f"{scheduled_at.strftime('%Y-%m-%d %H:%M:%S')}"
+        f"Execution time (UTC): {scheduled_at:%Y-%m-%d %H:%M:%S}"
     )
 
 
 @router.message(Command("workflow_unschedule"))
 async def unschedule_workflow(message: Message):
     workflow_id = parse_workflow_id(message.text)
-
     if workflow_id is None:
-        await message.answer(
-            "Usage: /workflow_unschedule ID"
-        )
+        await message.answer("Usage: /workflow_unschedule ID")
         return
 
     user_id = await get_internal_user_id(message.from_user)
@@ -538,7 +468,6 @@ async def unschedule_workflow(message: Message):
                 Workflow.user_id == user_id,
             )
         )
-
         if workflow is None:
             await message.answer("Workflow not found.")
             return
@@ -546,19 +475,14 @@ async def unschedule_workflow(message: Message):
         workflow.enabled = False
         workflow.scheduled_at = None
         workflow.chat_id = None
-
         await session.commit()
 
-    await message.answer(
-        "Workflow schedule cancelled.\n"
-        "Workflow disabled."
-    )
+    await message.answer("Workflow schedule cancelled. Workflow disabled.")
 
 
 @router.message(Command("workflow_delete"))
 async def delete_workflow(message: Message):
     workflow_id = parse_workflow_id(message.text)
-
     if workflow_id is None:
         await message.answer("Usage: /workflow_delete ID")
         return
@@ -575,16 +499,14 @@ async def delete_workflow(message: Message):
         await session.commit()
         deleted = result.rowcount
 
-    if deleted:
-        await message.answer("Workflow deleted.")
-    else:
-        await message.answer("Workflow not found.")
+    await message.answer(
+        "Workflow deleted." if deleted else "Workflow not found."
+    )
 
 
 @router.message(Command("workflow_run"))
 async def run_workflow(message: Message):
     workflow_id = parse_workflow_id(message.text)
-
     if workflow_id is None:
         await message.answer("Usage: /workflow_run ID")
         return
@@ -598,7 +520,6 @@ async def run_workflow(message: Message):
                 Workflow.user_id == user_id,
             )
         )
-
         if workflow is None:
             await message.answer("Workflow not found.")
             return
@@ -620,29 +541,21 @@ async def run_workflow(message: Message):
     await message.answer("Workflow execution started.")
 
     try:
-        completed = await execute_workflow(
+        await execute_workflow(
             bot=message.bot,
             chat_id=message.chat.id,
             definition=definition,
         )
-
     except WorkflowExecutionError as error:
         await message.answer(
             f"Workflow error: {html.escape(str(error))}"
         )
         return
-
     except Exception:
-        logger.exception(
-            "Workflow execution failed: id=%s",
-            workflow_id,
-        )
+        logger.exception("Workflow execution failed: id=%s", workflow_id)
         await message.answer(
             "Workflow execution failed. Check Railway logs."
         )
         return
 
-    await message.answer(
-        "Workflow completed successfully.\n"
-        f"Steps executed: {completed}"
-    )
+    await message.answer("Workflow completed successfully.")
