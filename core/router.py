@@ -8,7 +8,6 @@ from modules.workflow_duplicate import router as workflow_duplicate_router
 from modules.workflow_export import router as workflow_export_router
 from modules.workflow_import import router as workflow_import_router
 from modules.smart_reactions import router as reactions_router
-from modules.reaction_settings import router as reaction_settings_router
 
 from core.workflow_commands import register_workflow_commands
 
@@ -23,6 +22,5 @@ router.include_router(workflow_duplicate_router)
 router.include_router(workflow_export_router)
 router.include_router(workflow_import_router)
 router.include_router(reactions_router)
-router.include_router(reaction_settings_router)
 
 router.startup.register(register_workflow_commands)
