@@ -1,33 +1,39 @@
 
 import asyncio
 import logging
+from typing import Any
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 
 logger = logging.getLogger("SHION_CORE.workflow")
 
+MAX_STEPS = 20
+MAX_MESSAGE_LENGTH = 4000
+MAX_DELAY_SECONDS = 10
+
 
 class WorkflowExecutionError(Exception):
-    pass
+    """Raised when a workflow definition cannot be executed."""
 
 
-async def execute_workflow(
-    bot: Bot,
-    chat_id: int,
-    definition: dict,
-):
+def validate_workflow(definition: dict) -> list[dict]:
     if not isinstance(definition, dict):
-        raise WorkflowExecutionError("Invalid workflow definition.")
+        raise WorkflowExecutionError(
+            "Invalid workflow definition."
+        )
 
-    steps = definition.get("steps", [])
+    steps = definition.get("steps")
 
     if not isinstance(steps, list) or not steps:
-        raise WorkflowExecutionError("Workflow has no steps.")
+        raise WorkflowExecutionError(
+            "Workflow has no steps."
+        )
 
-    if len(steps) > 20:
-        raise WorkflowExecutionError("Maximum 20 steps allowed.")
-
-    completed = 0
+    if len(steps) > MAX_STEPS:
+        raise WorkflowExecutionError(
+            f"Maximum {MAX_STEPS} steps allowed."
+        )
 
     for index, step in enumerate(steps, start=1):
         if not isinstance(step, dict):
@@ -40,20 +46,18 @@ async def execute_workflow(
         if step_type == "send_message":
             message_text = step.get("text")
 
-            if not isinstance(message_text, str) or not message_text.strip():
+            if (
+                not isinstance(message_text, str)
+                or not message_text.strip()
+            ):
                 raise WorkflowExecutionError(
                     f"Step {index}: message text is empty."
                 )
 
-            if len(message_text) > 4000:
+            if len(message_text) > MAX_MESSAGE_LENGTH:
                 raise WorkflowExecutionError(
                     f"Step {index}: message is too long."
                 )
-
-            await bot.send_message(
-                chat_id=chat_id,
-                text=message_text,
-            )
 
         elif step_type == "delay":
             seconds = step.get("seconds", 1)
@@ -61,21 +65,80 @@ async def execute_workflow(
             if (
                 not isinstance(seconds, (int, float))
                 or isinstance(seconds, bool)
-                or seconds < 0
-                or seconds > 10
+                or not 0 <= seconds <= MAX_DELAY_SECONDS
             ):
                 raise WorkflowExecutionError(
-                    f"Step {index}: delay must be between 0 and 10 seconds."
+                    f"Step {index}: delay must be between "
+                    f"0 and {MAX_DELAY_SECONDS} seconds."
                 )
-
-            await asyncio.sleep(seconds)
 
         else:
             raise WorkflowExecutionError(
                 f"Step {index}: unsupported action."
             )
 
-        completed += 1
+    return steps
+
+
+async def execute_workflow(
+    bot: Bot,
+    chat_id: int,
+    definition: dict,
+) -> int:
+    steps = validate_workflow(definition)
+
+    completed = 0
+
+    logger.info(
+        "Workflow started: chat_id=%s total_steps=%s",
+        chat_id,
+        len(steps),
+    )
+
+    for index, step in enumerate(steps, start=1):
+        step_type = step["type"]
+
+        try:
+            if step_type == "send_message":
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=step["text"],
+                )
+
+            elif step_type == "delay":
+                await asyncio.sleep(
+                    step.get("seconds", 1)
+                )
+
+            completed += 1
+
+        except asyncio.CancelledError:
+            logger.warning(
+                "Workflow cancelled: chat_id=%s step=%s",
+                chat_id,
+                index,
+            )
+            raise
+
+        except TelegramAPIError as exc:
+            logger.exception(
+                "Telegram API error: chat_id=%s step=%s",
+                chat_id,
+                index,
+            )
+            raise WorkflowExecutionError(
+                f"Step {index}: Telegram delivery failed."
+            ) from exc
+
+        except Exception as exc:
+            logger.exception(
+                "Workflow step failed: chat_id=%s step=%s",
+                chat_id,
+                index,
+            )
+            raise WorkflowExecutionError(
+                f"Step {index}: execution failed."
+            ) from exc
 
     logger.info(
         "Workflow completed: chat_id=%s steps=%s",
