@@ -1,50 +1,72 @@
+import logging
+from datetime import datetime, timezone
+
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
+from sqlalchemy import text
 
 from app.config import settings
-from core.health import get_health_report
+from database.database import SessionLocal
+from core.redis import get_redis
+from core.system_monitor import get_system_stats
 
 router = Router(name="health")
 
+logger = logging.getLogger("SHION_CORE.health")
 
-def format_health_report(report: dict) -> str:
-    services = report["services"]
-    system = report["system"]
 
-    status_icon = "🟢" if report["status"] == "online" else "🟠"
+async def get_health_report():
+    database_ok = False
+    redis_ok = False
 
-    lines = [
-        "⚙️ <b>SHION CORE — SYSTEM HEALTH</b>",
-        "",
-        f"Status: {status_icon} <b>{report['status'].upper()}</b>",
-        "",
-        "<b>Services</b>",
-        f"Database: {services['database']}",
-        f"Redis: {services['redis']}",
-        "",
-        "<b>System</b>",
-    ]
+    try:
+        async with SessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+        database_ok = True
+    except Exception:
+        logger.exception("Database health check failed")
 
-    if system.get("status") == "error":
-        lines.append("System metrics unavailable.")
-    else:
-        lines.extend([
-            f"CPU: {system['cpu_percent']}%",
-            f"RAM: {system['ram_percent']}%",
-            f"Disk: {system['disk_percent']}%",
-            f"Process RAM: {system['process_ram_mb']} MB",
-            f"Uptime: {system['process_uptime_seconds']} sec",
-        ])
+    try:
+        redis_ok = bool(await get_redis().ping())
+    except Exception:
+        logger.exception("Redis health check failed")
 
-    return "\n".join(lines)
+    return {
+        "status": "online" if database_ok and redis_ok else "degraded",
+        "database": database_ok,
+        "redis": redis_ok,
+        "system": get_system_stats(),
+        "time": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @router.message(Command("health"))
 async def health_command(message: Message):
     if message.from_user.id not in settings.admins:
-        await message.answer("⛔ Access denied.")
+        await message.answer("Access denied.")
         return
 
     report = await get_health_report()
-    await message.answer(format_health_report(report))
+    system = report["system"]
+
+    lines = [
+        "⚙️ <b>SHION CORE HEALTH</b>",
+        "",
+        f"Status: <b>{report['status'].upper()}</b>",
+        f"Database: {'🟢 Online' if report['database'] else '🔴 Offline'}",
+        f"Redis: {'🟢 Online' if report['redis'] else '🔴 Offline'}",
+        "",
+    ]
+
+    if system.get("status") != "error":
+        lines.extend([
+            f"CPU: {system['cpu_percent']}%",
+            f"RAM: {system['ram_percent']}%",
+            f"Disk: {system['disk_percent']}%",
+            f"Process RAM: {system['process_ram_mb']} MB",
+        ])
+    else:
+        lines.append("System metrics unavailable.")
+
+    await message.answer("\n".join(lines))
