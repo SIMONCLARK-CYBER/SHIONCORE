@@ -17,3 +17,6 @@ router.include_router(workflow_duplicate_router)
 from modules.workflow_export import router as workflow_export_router
 
 router.include_router(workflow_export_router)
+from modules.workflow_import import router as workflow_import_router
+
+router.include_router(workflow_import_router)
