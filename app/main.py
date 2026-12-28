@@ -20,6 +20,7 @@ from core.router import router
 from core.logger import setup_logger
 from core.i18n import normalize_language, SUPPORTED_LANGUAGES, t
 from core.redis import init_redis, close_redis
+from core.users import get_internal_user_id
 from database.database import init_db, close_db, SessionLocal
 from database.models import User, GraphNode, GraphEdge, Memory
 
@@ -91,7 +92,9 @@ async def get_user_language(telegram_user):
 
     async with SessionLocal() as session:
         user = await session.scalar(
-            select(User).where(User.telegram_id == telegram_user.id)
+            select(User).where(
+                User.telegram_id == telegram_user.id
+            )
         )
 
         if user is None:
@@ -106,25 +109,31 @@ async def get_user_language(telegram_user):
             await session.commit()
             return detected
 
+        user.username = telegram_user.username
+        user.first_name = telegram_user.first_name
+
         if user.language_source == "auto":
             user.language_code = detected
-            user.username = telegram_user.username
-            user.first_name = telegram_user.first_name
             await session.commit()
             return detected
 
+        await session.commit()
         return normalize_language(user.language_code)
 
 
-async def save_user_language(telegram_id: int, language: str):
+async def save_user_language(telegram_user, language: str):
     async with SessionLocal() as session:
         user = await session.scalar(
-            select(User).where(User.telegram_id == telegram_id)
+            select(User).where(
+                User.telegram_id == telegram_user.id
+            )
         )
 
         if user is None:
             user = User(
-                telegram_id=telegram_id,
+                telegram_id=telegram_user.id,
+                username=telegram_user.username,
+                first_name=telegram_user.first_name,
                 language_code=language,
                 language_source="manual",
             )
@@ -216,10 +225,12 @@ def submenu(module: str, language: str):
 
 
 async def show_graph_nodes(message: Message):
+    user_id = await get_internal_user_id(message.from_user)
+
     async with SessionLocal() as session:
         result = await session.scalars(
             select(GraphNode)
-            .where(GraphNode.user_id == message.from_user.id)
+            .where(GraphNode.user_id == user_id)
             .order_by(GraphNode.id.desc())
             .limit(50)
         )
@@ -238,10 +249,12 @@ async def show_graph_nodes(message: Message):
 
 
 async def show_memories(message: Message):
+    user_id = await get_internal_user_id(message.from_user)
+
     async with SessionLocal() as session:
         result = await session.scalars(
             select(Memory)
-            .where(Memory.user_id == message.from_user.id)
+            .where(Memory.user_id == user_id)
             .order_by(Memory.id.desc())
             .limit(30)
         )
@@ -271,6 +284,7 @@ async def process_graph_input(message: Message, state: FSMContext):
         return
 
     value = message.text.strip()
+    user_id = await get_internal_user_id(message.from_user)
 
     if current_state == GraphStates.waiting_node_name.state:
         if not value or len(value) > 150:
@@ -280,7 +294,7 @@ async def process_graph_input(message: Message, state: FSMContext):
         async with SessionLocal() as session:
             existing = await session.scalar(
                 select(GraphNode).where(
-                    GraphNode.user_id == message.from_user.id,
+                    GraphNode.user_id == user_id,
                     GraphNode.name == value,
                 )
             )
@@ -291,7 +305,7 @@ async def process_graph_input(message: Message, state: FSMContext):
                 return
 
             node = GraphNode(
-                user_id=message.from_user.id,
+                user_id=user_id,
                 name=value,
                 node_type="general",
             )
@@ -310,7 +324,9 @@ async def process_graph_input(message: Message, state: FSMContext):
         parts = value.split()
 
         if len(parts) != 2 or not all(x.isdigit() for x in parts):
-            await message.answer("Send two numeric node IDs separated by a space.")
+            await message.answer(
+                "Send two numeric node IDs separated by a space."
+            )
             return
 
         source_id, target_id = map(int, parts)
@@ -322,7 +338,7 @@ async def process_graph_input(message: Message, state: FSMContext):
         async with SessionLocal() as session:
             result = await session.scalars(
                 select(GraphNode).where(
-                    GraphNode.user_id == message.from_user.id,
+                    GraphNode.user_id == user_id,
                     GraphNode.id.in_([source_id, target_id]),
                 )
             )
@@ -333,7 +349,7 @@ async def process_graph_input(message: Message, state: FSMContext):
 
             session.add(
                 GraphEdge(
-                    user_id=message.from_user.id,
+                    user_id=user_id,
                     source_id=source_id,
                     target_id=target_id,
                     relation="related",
@@ -358,7 +374,7 @@ async def process_graph_input(message: Message, state: FSMContext):
             node = await session.scalar(
                 select(GraphNode).where(
                     GraphNode.id == node_id,
-                    GraphNode.user_id == message.from_user.id,
+                    GraphNode.user_id == user_id,
                 )
             )
 
@@ -368,7 +384,7 @@ async def process_graph_input(message: Message, state: FSMContext):
 
             await session.execute(
                 delete(GraphEdge).where(
-                    GraphEdge.user_id == message.from_user.id,
+                    GraphEdge.user_id == user_id,
                     (
                         (GraphEdge.source_id == node_id)
                         | (GraphEdge.target_id == node_id)
@@ -391,6 +407,7 @@ async def process_memory_input(message: Message, state: FSMContext):
         return
 
     value = message.text.strip()
+    user_id = await get_internal_user_id(message.from_user)
 
     if current_state == MemoryStates.waiting_save.state:
         if "|" not in value:
@@ -411,7 +428,7 @@ async def process_memory_input(message: Message, state: FSMContext):
 
         async with SessionLocal() as session:
             memory = Memory(
-                user_id=message.from_user.id,
+                user_id=user_id,
                 title=title,
                 content=content,
                 category="general",
@@ -432,7 +449,7 @@ async def process_memory_input(message: Message, state: FSMContext):
         async with SessionLocal() as session:
             result = await session.scalars(
                 select(Memory).where(
-                    Memory.user_id == message.from_user.id,
+                    Memory.user_id == user_id,
                     (
                         Memory.title.ilike(f"%{value}%")
                         | Memory.content.ilike(f"%{value}%")
@@ -465,7 +482,7 @@ async def process_memory_input(message: Message, state: FSMContext):
             result = await session.execute(
                 delete(Memory).where(
                     Memory.id == int(value),
-                    Memory.user_id == message.from_user.id,
+                    Memory.user_id == user_id,
                 )
             )
             await session.commit()
@@ -517,7 +534,7 @@ async def main():
             await callback.answer("Invalid language.", show_alert=True)
             return
 
-        await save_user_language(callback.from_user.id, language)
+        await save_user_language(callback.from_user, language)
 
         await callback.message.edit_text(
             f"{t(language, 'language_changed')}\n\n"
@@ -614,7 +631,9 @@ async def main():
             elif action == "download_help":
                 await callback.message.answer(t(language, "download_help"))
             else:
-                await callback.message.answer("This action is not connected yet.")
+                await callback.message.answer(
+                    "This action is not connected yet."
+                )
 
         await callback.answer()
 
