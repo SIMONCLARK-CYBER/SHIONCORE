@@ -7,6 +7,8 @@ from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, FSInputFile
 
+from modules.reaction_settings import reactions_enabled
+
 router = Router(name="smart_reactions")
 logger = logging.getLogger("SHION_CORE.smart_reactions")
 
@@ -98,11 +100,7 @@ def detect_sticker(text: str):
             if not phrase:
                 continue
 
-            pattern = (
-                r"(?<!\w)"
-                + re.escape(phrase)
-                + r"(?!\w)"
-            )
+            pattern = r"(?<!\w)" + re.escape(phrase) + r"(?!\w)"
 
             if re.search(pattern, normalized):
                 matches.append((len(phrase), filename))
@@ -148,6 +146,9 @@ async def shion_reaction_test(message: Message):
 @router.message(F.text & ~F.text.startswith("/"))
 async def smart_reaction_handler(message: Message):
     if not message.from_user or message.from_user.is_bot:
+        return
+
+    if not reactions_enabled():
         return
 
     filename = detect_sticker(message.text or "")
