@@ -3,8 +3,9 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
 
-from sqlalchemy import select, delete
+from sqlalchemy import select
 
+from core.users import get_internal_user_id
 from database.database import SessionLocal
 from database.models import Memory
 
@@ -22,21 +23,25 @@ async def save_memory(message: Message):
         )
         return
 
-    title, content = raw.split("|", 1)
+    title, content = raw.split("|", maxsplit=1)
     title = title.strip()
     content = content.strip()
 
     if not title or not content:
-        await message.answer("Title and content cannot be empty.")
+        await message.answer(
+            "Please provide both a title and content."
+        )
         return
 
     if len(title) > 200:
         await message.answer("Title is too long. Maximum: 200 characters.")
         return
 
+    user_id = await get_internal_user_id(message.from_user)
+
     async with SessionLocal() as session:
         memory = Memory(
-            user_id=message.from_user.id,
+            user_id=user_id,
             title=title,
             content=content,
             category="general",
@@ -47,35 +52,36 @@ async def save_memory(message: Message):
         await session.commit()
         await session.refresh(memory)
 
-        memory_id = memory.id
-
     await message.answer(
-        f"Memory saved successfully.\nID: {memory_id}\nTitle: {title}"
+        f"Memory saved successfully.\nID: {memory.id}\nTitle: {memory.title}"
     )
 
 
 @router.message(Command("memories"))
-async def show_memories(message: Message):
+async def list_memories(message: Message):
+    user_id = await get_internal_user_id(message.from_user)
+
     async with SessionLocal() as session:
         result = await session.scalars(
             select(Memory)
-            .where(Memory.user_id == message.from_user.id)
+            .where(Memory.user_id == user_id)
             .order_by(Memory.id.desc())
-            .limit(30)
+            .limit(50)
         )
+
         memories = result.all()
 
     if not memories:
-        await message.answer("You have no saved memories.")
+        await message.answer("Your memory is empty.")
         return
 
-    lines = ["<b>YOUR MEMORIES</b>"]
+    lines = ["SAVED MEMORIES"]
 
     for memory in memories:
         lines.append(
-            f"\n<b>ID:</b> {memory.id}\n"
-            f"<b>Title:</b> {memory.title}\n"
-            f"<b>Content:</b> {memory.content[:250]}"
+            f"\nID: {memory.id}\n"
+            f"Title: {memory.title}\n"
+            f"Content: {memory.content[:250]}"
         )
 
     await message.answer("\n".join(lines))
@@ -86,29 +92,32 @@ async def search_memory(message: Message):
     keyword = message.text.partition(" ")[2].strip()
 
     if not keyword:
-        await message.answer("Usage: /search_memory keyword")
+        await message.answer(
+            "Usage: /search_memory keyword"
+        )
         return
+
+    user_id = await get_internal_user_id(message.from_user)
 
     async with SessionLocal() as session:
         result = await session.scalars(
             select(Memory)
             .where(
-                Memory.user_id == message.from_user.id,
-                (
-                    Memory.title.ilike(f"%{keyword}%")
-                    | Memory.content.ilike(f"%{keyword}%")
-                ),
+                Memory.user_id == user_id,
+                Memory.content.ilike(f"%{keyword}%")
+                | Memory.title.ilike(f"%{keyword}%")
             )
             .order_by(Memory.id.desc())
             .limit(20)
         )
+
         memories = result.all()
 
     if not memories:
         await message.answer("No matching memories found.")
         return
 
-    lines = ["<b>SEARCH RESULTS</b>"]
+    lines = ["SEARCH RESULTS"]
 
     for memory in memories:
         lines.append(
@@ -122,38 +131,42 @@ async def search_memory(message: Message):
 
 @router.message(Command("delete_memory"))
 async def delete_memory(message: Message):
-    value = message.text.partition(" ")[2].strip()
+    raw_id = message.text.partition(" ")[2].strip()
 
-    if not value.isdigit():
-        await message.answer("Usage: /delete_memory MemoryID")
+    if not raw_id.isdigit():
+        await message.answer(
+            "Usage: /delete_memory MEMORY_ID"
+        )
         return
 
-    memory_id = int(value)
+    memory_id = int(raw_id)
+    user_id = await get_internal_user_id(message.from_user)
 
     async with SessionLocal() as session:
-        result = await session.execute(
-            delete(Memory).where(
+        memory = await session.scalar(
+            select(Memory).where(
                 Memory.id == memory_id,
-                Memory.user_id == message.from_user.id,
+                Memory.user_id == user_id
             )
         )
 
+        if memory is None:
+            await message.answer("Memory not found.")
+            return
+
+        await session.delete(memory)
         await session.commit()
 
-        deleted = result.rowcount
-
-    if deleted:
-        await message.answer("Memory deleted successfully.")
-    else:
-        await message.answer("Memory not found.")
+    await message.answer("Memory deleted successfully.")
 
 
 @router.message(Command("memory_help"))
 async def memory_help(message: Message):
     await message.answer(
-        "<b>MEMORY COMMANDS</b>\n\n"
+        "MEMORY COMMANDS\n\n"
         "/save Title | Content\n"
         "/memories\n"
         "/search_memory keyword\n"
-        "/delete_memory ID"
+        "/delete_memory ID\n"
+        "/memory_help"
     )
