@@ -17,6 +17,7 @@ engine = create_async_engine(
     max_overflow=10,
 )
 
+
 SessionLocal = async_sessionmaker(
     bind=engine,
     class_=AsyncSession,
@@ -30,17 +31,36 @@ async def init_db():
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
 
-        await connection.execute(text("""
+        migrations = [
+            """
             ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS language_code VARCHAR(10)
-            NOT NULL DEFAULT 'en'
-        """))
+            ADD COLUMN IF NOT EXISTS language_code
+            VARCHAR(10) NOT NULL DEFAULT 'en'
+            """,
+            """
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS language_source
+            VARCHAR(10) NOT NULL DEFAULT 'auto'
+            """,
+            """
+            ALTER TABLE memories
+            ADD COLUMN IF NOT EXISTS title
+            VARCHAR(200) NOT NULL DEFAULT 'Note'
+            """,
+            """
+            ALTER TABLE memories
+            ADD COLUMN IF NOT EXISTS category
+            VARCHAR(50) NOT NULL DEFAULT 'general'
+            """,
+            """
+            ALTER TABLE memories
+            ADD COLUMN IF NOT EXISTS tags
+            JSON NOT NULL DEFAULT '[]'
+            """,
+        ]
 
-        await connection.execute(text("""
-            ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS language_source VARCHAR(10)
-            NOT NULL DEFAULT 'auto'
-        """))
+        for migration in migrations:
+            await connection.execute(text(migration))
 
 
 async def close_db():
