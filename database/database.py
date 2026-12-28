@@ -27,13 +27,7 @@ SessionLocal = async_sessionmaker(
 
 async def init_db():
     from database.models import Base
-
-    # Import activity models before create_all so their tables
-    # are registered in SQLAlchemy metadata.
-    try:
-        import database.activity
-    except ImportError:
-        pass
+    import database.activity
 
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
