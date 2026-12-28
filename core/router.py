@@ -1,5 +1,5 @@
-
 from aiogram import Router
+
 from modules.memory import router as memory_router
 from modules.graph import router as graph_router
 from modules.download import router as download_router
@@ -9,9 +9,9 @@ from modules.radar import router as radar_router
 from modules.lab import router as lab_router
 from modules.agents import router as agents_router
 
-router = Router()
+router = Router(name="modules")
 
-for module_router in [
+for module_router in (
     memory_router,
     graph_router,
     download_router,
@@ -20,6 +20,5 @@ for module_router in [
     radar_router,
     lab_router,
     agents_router,
-]:
+):
     router.include_router(module_router)
-
