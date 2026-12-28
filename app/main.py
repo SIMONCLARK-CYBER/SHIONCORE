@@ -5,7 +5,6 @@ from aiogram import F
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import (
     Message,
     CallbackQuery,
@@ -499,8 +498,6 @@ async def process_memory_input(message: Message, state: FSMContext):
 async def main():
     setup_logger()
 
-    dp.storage = MemoryStorage()
-
     await init_db()
     await init_redis()
 
@@ -626,6 +623,7 @@ async def main():
 
         else:
             prompt_key = PROMPTS.get(action)
+
             if prompt_key:
                 await callback.message.answer(t(language, prompt_key))
             elif action == "download_help":
