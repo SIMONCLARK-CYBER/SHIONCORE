@@ -2,107 +2,115 @@
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
+
 from sqlalchemy import select, delete
 
 from database.database import SessionLocal
-from database.models import User, Workflow
+from database.models import Workflow
+from core.users import get_internal_user_id
 
-router = Router(name="flow")
+
+router = Router()
 
 
-async def get_user(session, message):
-    result = await session.execute(
-        select(User).where(User.telegram_id == message.from_user.id)
-    )
-    user = result.scalar_one_or_none()
+@router.message(Command("workflow_create"))
+async def create_workflow(message: Message):
+    parts = message.text.split(maxsplit=1)
 
-    if user is None:
-        user = User(
-            telegram_id=message.from_user.id,
-            username=message.from_user.username,
-            first_name=message.from_user.first_name,
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer(
+            "Usage:\n/workflow_create Workflow Name"
         )
-        session.add(user)
-        await session.flush()
-
-    return user
-
-
-@router.message(Command("create_flow"))
-async def create_flow(message: Message):
-    name = message.text.partition(" ")[2].strip()
-
-    if not name or len(name) > 150:
-        await message.answer("Usage: /create_flow Name")
         return
 
+    name = parts[1].strip()
+
+    if len(name) > 150:
+        await message.answer("Workflow name is too long.")
+        return
+
+    user_id = await get_internal_user_id(message.from_user)
+
     async with SessionLocal() as session:
-        async with session.begin():
-            user = await get_user(session, message)
-            flow = Workflow(
-                user_id=user.id,
-                name=name,
-                definition={"steps": []},
-                enabled=False,
-            )
-            session.add(flow)
-            await session.flush()
-            flow_id = flow.id
-
-    await message.answer(f"Workflow created. ID: {flow_id}")
-
-
-@router.message(Command("flows"))
-async def list_flows(message: Message):
-    async with SessionLocal() as session:
-        user = await get_user(session, message)
-        result = await session.execute(
-            select(Workflow)
-            .where(Workflow.user_id == user.id)
-            .order_by(Workflow.id.desc())
+        workflow = Workflow(
+            user_id=user_id,
+            name=name,
+            definition={},
+            enabled=False,
         )
-        items = result.scalars().all()
 
-    if not items:
+        session.add(workflow)
+        await session.commit()
+        await session.refresh(workflow)
+
+        workflow_id = workflow.id
+
+    await message.answer(
+        f"Workflow created successfully.\n"
+        f"ID: {workflow_id}\n"
+        f"Name: {name}\n"
+        f"Status: Disabled"
+    )
+
+
+@router.message(Command("workflows"))
+async def show_workflows(message: Message):
+    user_id = await get_internal_user_id(message.from_user)
+
+    async with SessionLocal() as session:
+        result = await session.scalars(
+            select(Workflow)
+            .where(Workflow.user_id == user_id)
+            .order_by(Workflow.id.desc())
+            .limit(50)
+        )
+
+        workflows = result.all()
+
+    if not workflows:
         await message.answer("No workflows found.")
         return
 
-    lines = ["<b>YOUR WORKFLOWS</b>\n"]
-    for item in items:
-        status = "Enabled" if item.enabled else "Disabled"
-        lines.append(f"#{item.id} — {item.name} ({status})")
+    lines = ["<b>YOUR WORKFLOWS</b>"]
+
+    for workflow in workflows:
+        status = "Enabled" if workflow.enabled else "Disabled"
+
+        lines.append(
+            f"\nID: {workflow.id}\n"
+            f"Name: {workflow.name}\n"
+            f"Status: {status}"
+        )
 
     await message.answer("\n".join(lines))
 
 
-@router.message(Command("flow_delete"))
-async def delete_flow(message: Message):
+@router.message(Command("workflow_delete"))
+async def delete_workflow(message: Message):
     parts = message.text.split(maxsplit=1)
 
-    if len(parts) != 2 or not parts[1].isdigit():
-        await message.answer("Usage: /flow_delete ID")
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await message.answer(
+            "Usage:\n/workflow_delete ID"
+        )
         return
 
+    workflow_id = int(parts[1].strip())
+    user_id = await get_internal_user_id(message.from_user)
+
     async with SessionLocal() as session:
-        async with session.begin():
-            user = await get_user(session, message)
-            result = await session.execute(
-                delete(Workflow).where(
-                    Workflow.id == int(parts[1]),
-                    Workflow.user_id == user.id,
-                )
+        result = await session.execute(
+            delete(Workflow).where(
+                Workflow.id == workflow_id,
+                Workflow.user_id == user_id,
             )
+        )
 
-    await message.answer(
-        "Workflow deleted." if result.rowcount else "Workflow not found."
-    )
+        await session.commit()
 
+        deleted = result.rowcount
 
-@router.message(Command("flow_help"))
-async def flow_help(message: Message):
-    await message.answer(
-        "<b>FLOW MODULE</b>\n\n"
-        "/create_flow Name — Create workflow\n"
-        "/flows — List workflows\n"
-        "/flow_delete ID — Delete workflow"
-    )
+    if deleted:
+        await message.answer("Workflow deleted successfully.")
+    else:
+        await message.answer("Workflow not found.")
