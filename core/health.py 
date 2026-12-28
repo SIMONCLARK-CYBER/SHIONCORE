@@ -10,36 +10,26 @@ from core.system_monitor import get_system_stats
 logger = logging.getLogger("SHION_CORE.health")
 
 
-async def check_database() -> bool:
+async def get_health_report() -> dict:
+    database_ok = False
+    redis_ok = False
+
     try:
         async with SessionLocal() as session:
             await session.execute(text("SELECT 1"))
-        return True
+        database_ok = True
     except Exception:
         logger.exception("Database health check failed")
-        return False
 
-
-async def check_redis() -> bool:
     try:
-        return bool(await get_redis().ping())
+        redis_ok = bool(await get_redis().ping())
     except Exception:
         logger.exception("Redis health check failed")
-        return False
-
-
-async def get_health_report() -> dict:
-    database_ok = await check_database()
-    redis_ok = await check_redis()
 
     return {
         "application": "SHION CORE",
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "status": (
-            "online"
-            if database_ok and redis_ok
-            else "degraded"
-        ),
+        "status": "online" if database_ok and redis_ok else "degraded",
         "services": {
             "database": "online" if database_ok else "offline",
             "redis": "online" if redis_ok else "offline",
