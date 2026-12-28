@@ -1,5 +1,6 @@
-
 import logging
+import re
+import time
 from pathlib import Path
 
 from aiogram import Router, F
@@ -10,6 +11,9 @@ router = Router(name="smart_reactions")
 logger = logging.getLogger("SHION_CORE.smart_reactions")
 
 ROOT = Path(__file__).resolve().parent.parent
+REACTION_COOLDOWN = 5
+
+_last_reaction = {}
 
 REACTIONS = {
     "01_approve_thumbs_up.webp": (
@@ -71,10 +75,10 @@ def normalize_text(value: str) -> str:
 
 
 def find_sticker(filename: str):
-    locations = [
+    locations = (
         ROOT / "assets" / "shion_reactions" / filename,
         ROOT / filename,
-    ]
+    )
 
     for path in locations:
         if path.is_file():
@@ -91,7 +95,16 @@ def detect_sticker(text: str):
         for phrase in phrases:
             phrase = normalize_text(phrase)
 
-            if phrase and phrase in normalized:
+            if not phrase:
+                continue
+
+            pattern = (
+                r"(?<!\w)"
+                + re.escape(phrase)
+                + r"(?!\w)"
+            )
+
+            if re.search(pattern, normalized):
                 matches.append((len(phrase), filename))
 
     if not matches:
@@ -111,6 +124,7 @@ async def send_shion_sticker(message: Message, filename: str):
     try:
         await message.answer_sticker(FSInputFile(path))
         return True
+
     except Exception:
         logger.exception("SHION sticker sending failed")
         return False
@@ -138,5 +152,17 @@ async def smart_reaction_handler(message: Message):
 
     filename = detect_sticker(message.text or "")
 
-    if filename:
-        await send_shion_sticker(message, filename)
+    if not filename:
+        return
+
+    key = (message.chat.id, message.from_user.id)
+    now = time.monotonic()
+    previous = _last_reaction.get(key, 0)
+
+    if now - previous < REACTION_COOLDOWN:
+        return
+
+    success = await send_shion_sticker(message, filename)
+
+    if success:
+        _last_reaction[key] = now
