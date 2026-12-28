@@ -1,3 +1,4 @@
+
 from datetime import datetime, timezone
 
 from sqlalchemy import (
@@ -14,11 +15,15 @@ from database.database import SessionLocal
 from database.models import Base
 
 
-class UserActivity(Base):
-    __tablename__ = "user_activities"
+class ActivityLog(Base):
+    __tablename__ = "activity_logs"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    user_id: Mapped[int] = mapped_column(
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+    telegram_id: Mapped[int] = mapped_column(
         BigInteger,
         index=True,
         nullable=False,
@@ -27,7 +32,10 @@ class UserActivity(Base):
         String(100),
         nullable=False,
     )
-    details: Mapped[str | None] = mapped_column(Text)
+    details: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -36,14 +44,14 @@ class UserActivity(Base):
 
 
 async def log_activity(
-    user_id: int,
+    telegram_id: int,
     action: str,
     details: str | None = None,
 ):
     async with SessionLocal() as session:
         session.add(
-            UserActivity(
-                user_id=user_id,
+            ActivityLog(
+                telegram_id=telegram_id,
                 action=action,
                 details=details,
             )
@@ -51,15 +59,11 @@ async def log_activity(
         await session.commit()
 
 
-async def get_recent_activities(
-    user_id: int,
-    limit: int = 20,
-):
+async def get_recent_activities(limit: int = 20):
     async with SessionLocal() as session:
         result = await session.scalars(
-            select(UserActivity)
-            .where(UserActivity.user_id == user_id)
-            .order_by(UserActivity.created_at.desc())
-            .limit(min(max(limit, 1), 100))
+            select(ActivityLog)
+            .order_by(ActivityLog.id.desc())
+            .limit(limit)
         )
         return result.all()
