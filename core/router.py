@@ -20,3 +20,15 @@ router.include_router(workflow_export_router)
 from modules.workflow_import import router as workflow_import_router
 
 router.include_router(workflow_import_router)
+from aiogram import Router
+
+from modules.flow import router as flow_router
+from modules.smart_reactions import router as reactions_router
+from core.workflow_commands import register_workflow_commands
+
+router = Router(name="shion_core")
+
+router.include_router(flow_router)
+router.include_router(reactions_router)
+
+router.startup.register(register_workflow_commands)
