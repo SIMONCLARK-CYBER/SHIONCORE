@@ -1,86 +1,112 @@
 
 import asyncio
 import logging
-from datetime import datetime, timezone
 
 from aiogram import Bot
-from sqlalchemy import select
 
-from database.database import SessionLocal
-from database.models import Workflow
+from core.workflow_engine import (
+    execute_workflow,
+    WorkflowExecutionError,
+)
 
 logger = logging.getLogger("SHION_CORE.scheduler")
 
 _running = False
 _task = None
+_scheduler_lock = asyncio.Lock()
+
+POLL_INTERVAL = 30
 
 
-async def execute_steps(bot: Bot, chat_id: int, steps: list):
-    for step in steps:
-        if not isinstance(step, dict):
-            continue
-
-        step_type = step.get("type")
-
-        if step_type == "send_message":
-            content = step.get("text", "")
-            if content:
-                await bot.send_message(chat_id, content)
-
-        elif step_type == "delay":
-            seconds = step.get("seconds", 1)
-            if isinstance(seconds, (int, float)) and 0 <= seconds <= 10:
-                await asyncio.sleep(seconds)
+async def execute_steps(
+    bot: Bot,
+    chat_id: int,
+    steps: list,
+) -> int:
+    """
+    Execute a list of workflow steps through the central engine.
+    """
+    return await execute_workflow(
+        bot=bot,
+        chat_id=chat_id,
+        definition={"steps": steps},
+    )
 
 
 async def scheduler_loop(bot: Bot):
     global _running
 
+    logger.info("Workflow scheduler loop started.")
+
     while _running:
         try:
-            async with SessionLocal() as session:
-                result = await session.scalars(
-                    select(Workflow).where(Workflow.enabled.is_(True))
-                )
-                workflows = result.all()
+            # Scheduled execution is not available yet.
+            # The current Workflow model has no schedule or target chat fields.
+            logger.debug(
+                "Scheduler heartbeat. Automatic execution is not configured."
+            )
 
-            for workflow in workflows:
-                logger.info(
-                    "Enabled workflow found: id=%s name=%s",
-                    workflow.id,
-                    workflow.name,
-                )
+        except asyncio.CancelledError:
+            raise
 
         except Exception:
-            logger.exception("Scheduler cycle failed")
+            logger.exception("Scheduler cycle failed.")
 
-        await asyncio.sleep(30)
+        try:
+            await asyncio.sleep(POLL_INTERVAL)
+        except asyncio.CancelledError:
+            raise
+
+    logger.info("Workflow scheduler loop stopped.")
 
 
 async def start_scheduler(bot: Bot):
     global _running, _task
 
-    if _running:
-        return
+    async with _scheduler_lock:
+        if _task is not None and not _task.done():
+            logger.warning("Workflow scheduler is already running.")
+            return
 
-    _running = True
-    _task = asyncio.create_task(scheduler_loop(bot))
-    logger.info("Workflow scheduler started")
+        _running = True
+        _task = asyncio.create_task(
+            scheduler_loop(bot),
+            name="shion-workflow-scheduler",
+        )
+
+        logger.info("Workflow scheduler started.")
 
 
 async def stop_scheduler():
     global _running, _task
 
-    _running = False
+    async with _scheduler_lock:
+        _running = False
 
-    if _task:
-        _task.cancel()
-
-        try:
-            await _task
-        except asyncio.CancelledError:
-            pass
-
+        task = _task
         _task = None
 
-    logger.info("Workflow scheduler stopped")
+        if task is None:
+            return
+
+        if not task.done():
+            task.cancel()
+
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("Workflow scheduler shutdown failed.")
+
+        logger.info("Workflow scheduler stopped.")
+
+
+def scheduler_status() -> dict:
+    active = _task is not None and not _task.done()
+
+    return {
+        "running": active,
+        "automatic_execution": False,
+        "poll_interval": POLL_INTERVAL,
+    }
