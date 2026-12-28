@@ -1,6 +1,8 @@
 
 from aiogram import Router
 
+from core.error_handler import router as error_router
+
 from modules.graph import router as graph_router
 from modules.download import router as download_router
 from modules.memory import router as memory_router
@@ -12,8 +14,12 @@ from modules.agents import router as agents_router
 from modules.system import router as system_router
 
 
-router = Router()
+router = Router(name="shion_core")
 
+# Global error handling
+router.include_router(error_router)
+
+# Main modules
 router.include_router(graph_router)
 router.include_router(download_router)
 router.include_router(memory_router)
