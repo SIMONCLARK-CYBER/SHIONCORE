@@ -14,3 +14,6 @@ from modules.workflow_rename import router as workflow_rename_router
 router.include_router(workflow_rename_router)
 from modules.workflow_duplicate import router as workflow_duplicate_router
 router.include_router(workflow_duplicate_router)
+from modules.workflow_export import router as workflow_export_router
+
+router.include_router(workflow_export_router)
