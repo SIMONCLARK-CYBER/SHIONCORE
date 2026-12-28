@@ -28,6 +28,13 @@ SessionLocal = async_sessionmaker(
 async def init_db():
     from database.models import Base
 
+    # Import activity models before create_all so their tables
+    # are registered in SQLAlchemy metadata.
+    try:
+        import database.activity
+    except ImportError:
+        pass
+
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
 
@@ -56,6 +63,25 @@ async def init_db():
             ALTER TABLE memories
             ADD COLUMN IF NOT EXISTS tags
             JSON NOT NULL DEFAULT '[]'
+            """,
+            """
+            ALTER TABLE workflows
+            ADD COLUMN IF NOT EXISTS chat_id BIGINT NULL
+            """,
+            """
+            ALTER TABLE workflows
+            ADD COLUMN IF NOT EXISTS scheduled_at
+            TIMESTAMP WITH TIME ZONE NULL
+            """,
+            """
+            ALTER TABLE workflows
+            ADD COLUMN IF NOT EXISTS last_run_at
+            TIMESTAMP WITH TIME ZONE NULL
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS
+            ix_workflows_enabled_scheduled
+            ON workflows (enabled, scheduled_at)
             """,
         ]
 
