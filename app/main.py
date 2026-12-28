@@ -24,6 +24,12 @@ from core.workflow_engine import (
     execute_workflow,
     WorkflowExecutionError,
 )
+from core.workflow_scheduler import (
+    start_scheduler,
+    stop_scheduler,
+)
+from core.task_manager import stop_all_tasks
+
 from database.database import init_db, close_db, SessionLocal
 from database.models import (
     User,
@@ -727,152 +733,240 @@ async def workflow_run_handler(message: Message):
 async def main():
     setup_logger()
 
-    await init_db()
-    await init_redis()
-
-    dp.include_router(router)
-
-    @dp.message(CommandStart())
-    async def start_handler(message: Message):
-        language = await get_user_language(message.from_user)
-
-        await message.answer(
-            f"<b>SHION CORE</b>\n\n"
-            f"{t(language, 'welcome')}\n\n"
-            f"{t(language, 'select_module')}",
-            reply_markup=main_menu(language),
-        )
-
-    @dp.callback_query(F.data == "menu:settings")
-    async def settings_handler(callback: CallbackQuery):
-        language = await get_user_language(callback.from_user)
-        await callback.message.edit_text(
-            t(language, "choose_language"),
-            reply_markup=language_menu(language),
-        )
-        await callback.answer()
-
-    @dp.callback_query(F.data.startswith("lang:"))
-    async def language_handler(callback: CallbackQuery):
-        language = callback.data.split(":", 1)[1]
-
-        if language not in SUPPORTED_LANGUAGES:
-            await callback.answer("Invalid language.", show_alert=True)
-            return
-
-        await save_user_language(callback.from_user, language)
-        await callback.message.edit_text(
-            f"{t(language, 'language_changed')}\n\n"
-            f"{t(language, 'select_module')}",
-            reply_markup=main_menu(language),
-        )
-        await callback.answer()
-
-    @dp.callback_query(F.data == "menu:home")
-    async def home_handler(callback: CallbackQuery):
-        language = await get_user_language(callback.from_user)
-        await callback.message.edit_text(
-            f"<b>SHION CORE</b>\n\n"
-            f"{t(language, 'welcome')}\n\n"
-            f"{t(language, 'select_module')}",
-            reply_markup=main_menu(language),
-        )
-        await callback.answer()
-
-    @dp.callback_query(F.data == "menu:status")
-    async def status_handler(callback: CallbackQuery):
-        language = await get_user_language(callback.from_user)
-        await callback.message.edit_text(
-            f"<b>{t(language, 'status')}</b>\n\nSHION CORE: ONLINE",
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[[
-                    InlineKeyboardButton(
-                        text=t(language, "back"),
-                        callback_data="menu:home",
-                    )
-                ]]
-            ),
-        )
-        await callback.answer()
-
-    @dp.callback_query(F.data.startswith("menu:"))
-    async def module_handler(callback: CallbackQuery):
-        language = await get_user_language(callback.from_user)
-        module = callback.data.split(":", 1)[1]
-
-        if module not in MODULE_ACTIONS:
-            await callback.answer("Unknown module.", show_alert=True)
-            return
-
-        await callback.message.edit_text(
-            f"<b>{t(language, module)}</b>\n\n"
-            f"{t(language, 'select_action')}",
-            reply_markup=submenu(module, language),
-        )
-        await callback.answer()
-
-    @dp.callback_query(F.data.startswith("cmd:"))
-    async def command_handler(callback: CallbackQuery, state: FSMContext):
-        language = await get_user_language(callback.from_user)
-        action = callback.data.split(":", 1)[1]
-
-        if action == "create_node":
-            await state.set_state(GraphStates.waiting_node_name)
-            await callback.message.answer(t(language, "prompt_node"))
-
-        elif action == "connect_nodes":
-            await state.set_state(GraphStates.waiting_connection)
-            await callback.message.answer(t(language, "prompt_connect"))
-
-        elif action == "show_graph":
-            await show_graph_nodes(callback.message, callback.from_user)
-
-        elif action == "delete_node":
-            await state.set_state(GraphStates.waiting_delete_id)
-            await callback.message.answer(t(language, "prompt_node_delete"))
-
-        elif action == "save_memory":
-            await state.set_state(MemoryStates.waiting_save)
-            await callback.message.answer(t(language, "prompt_save"))
-
-        elif action == "show_memories":
-            await show_memories(callback.message, callback.from_user)
-
-        elif action == "search_memory":
-            await state.set_state(MemoryStates.waiting_search)
-            await callback.message.answer(t(language, "prompt_memory_search"))
-
-        elif action == "delete_memory":
-            await state.set_state(MemoryStates.waiting_delete)
-            await callback.message.answer(t(language, "prompt_memory_delete"))
-
-        else:
-            prompt_key = PROMPTS.get(action)
-
-            if prompt_key:
-                await callback.message.answer(t(language, prompt_key))
-            elif action == "download_help":
-                await callback.message.answer(t(language, "download_help"))
-            else:
-                await callback.message.answer(
-                    "This action is not connected yet."
-                )
-
-        await callback.answer()
-
-    dp.message.register(graph_input_handler, GraphStates.waiting_node_name)
-    dp.message.register(graph_input_handler, GraphStates.waiting_connection)
-    dp.message.register(graph_input_handler, GraphStates.waiting_delete_id)
-
-    dp.message.register(memory_input_handler, MemoryStates.waiting_save)
-    dp.message.register(memory_input_handler, MemoryStates.waiting_search)
-    dp.message.register(memory_input_handler, MemoryStates.waiting_delete)
+    db_initialized = False
+    redis_initialized = False
+    scheduler_started = False
 
     try:
+        # Initialize database
+        await init_db()
+        db_initialized = True
+
+        # Initialize Redis
+        await init_redis()
+        redis_initialized = True
+
+        # Include application routers
+        dp.include_router(router)
+
+        # Start background workflow scheduler
+        await start_scheduler(bot)
+        scheduler_started = True
+
+        @dp.message(CommandStart())
+        async def start_handler(message: Message):
+            language = await get_user_language(message.from_user)
+
+            await message.answer(
+                f"<b>SHION CORE</b>\n\n"
+                f"{t(language, 'welcome')}\n\n"
+                f"{t(language, 'select_module')}",
+                reply_markup=main_menu(language),
+            )
+
+        @dp.callback_query(F.data == "menu:settings")
+        async def settings_handler(callback: CallbackQuery):
+            language = await get_user_language(callback.from_user)
+            await callback.message.edit_text(
+                t(language, "choose_language"),
+                reply_markup=language_menu(language),
+            )
+            await callback.answer()
+
+        @dp.callback_query(F.data.startswith("lang:"))
+        async def language_handler(callback: CallbackQuery):
+            language = callback.data.split(":", 1)[1]
+
+            if language not in SUPPORTED_LANGUAGES:
+                await callback.answer(
+                    "Invalid language.",
+                    show_alert=True,
+                )
+                return
+
+            await save_user_language(callback.from_user, language)
+            await callback.message.edit_text(
+                f"{t(language, 'language_changed')}\n\n"
+                f"{t(language, 'select_module')}",
+                reply_markup=main_menu(language),
+            )
+            await callback.answer()
+
+        @dp.callback_query(F.data == "menu:home")
+        async def home_handler(callback: CallbackQuery):
+            language = await get_user_language(callback.from_user)
+            await callback.message.edit_text(
+                f"<b>SHION CORE</b>\n\n"
+                f"{t(language, 'welcome')}\n\n"
+                f"{t(language, 'select_module')}",
+                reply_markup=main_menu(language),
+            )
+            await callback.answer()
+
+        @dp.callback_query(F.data == "menu:status")
+        async def status_handler(callback: CallbackQuery):
+            language = await get_user_language(callback.from_user)
+            await callback.message.edit_text(
+                f"<b>{t(language, 'status')}</b>\n\n"
+                f"SHION CORE: ONLINE",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[[
+                        InlineKeyboardButton(
+                            text=t(language, "back"),
+                            callback_data="menu:home",
+                        )
+                    ]]
+                ),
+            )
+            await callback.answer()
+
+        @dp.callback_query(F.data.startswith("menu:"))
+        async def module_handler(callback: CallbackQuery):
+            language = await get_user_language(callback.from_user)
+            module = callback.data.split(":", 1)[1]
+
+            if module not in MODULE_ACTIONS:
+                await callback.answer(
+                    "Unknown module.",
+                    show_alert=True,
+                )
+                return
+
+            await callback.message.edit_text(
+                f"<b>{t(language, module)}</b>\n\n"
+                f"{t(language, 'select_action')}",
+                reply_markup=submenu(module, language),
+            )
+            await callback.answer()
+
+        @dp.callback_query(F.data.startswith("cmd:"))
+        async def command_handler(
+            callback: CallbackQuery,
+            state: FSMContext,
+        ):
+            language = await get_user_language(callback.from_user)
+            action = callback.data.split(":", 1)[1]
+
+            if action == "create_node":
+                await state.set_state(
+                    GraphStates.waiting_node_name
+                )
+                await callback.message.answer(
+                    t(language, "prompt_node")
+                )
+
+            elif action == "connect_nodes":
+                await state.set_state(
+                    GraphStates.waiting_connection
+                )
+                await callback.message.answer(
+                    t(language, "prompt_connect")
+                )
+
+            elif action == "show_graph":
+                await show_graph_nodes(
+                    callback.message,
+                    callback.from_user,
+                )
+
+            elif action == "delete_node":
+                await state.set_state(
+                    GraphStates.waiting_delete_id
+                )
+                await callback.message.answer(
+                    t(language, "prompt_node_delete")
+                )
+
+            elif action == "save_memory":
+                await state.set_state(
+                    MemoryStates.waiting_save
+                )
+                await callback.message.answer(
+                    t(language, "prompt_save")
+                )
+
+            elif action == "show_memories":
+                await show_memories(
+                    callback.message,
+                    callback.from_user,
+                )
+
+            elif action == "search_memory":
+                await state.set_state(
+                    MemoryStates.waiting_search
+                )
+                await callback.message.answer(
+                    t(language, "prompt_memory_search")
+                )
+
+            elif action == "delete_memory":
+                await state.set_state(
+                    MemoryStates.waiting_delete
+                )
+                await callback.message.answer(
+                    t(language, "prompt_memory_delete")
+                )
+
+            else:
+                prompt_key = PROMPTS.get(action)
+
+                if prompt_key:
+                    await callback.message.answer(
+                        t(language, prompt_key)
+                    )
+                elif action == "download_help":
+                    await callback.message.answer(
+                        t(language, "download_help")
+                    )
+                else:
+                    await callback.message.answer(
+                        "This action is not connected yet."
+                    )
+
+            await callback.answer()
+
+        dp.message.register(
+            graph_input_handler,
+            GraphStates.waiting_node_name,
+        )
+        dp.message.register(
+            graph_input_handler,
+            GraphStates.waiting_connection,
+        )
+        dp.message.register(
+            graph_input_handler,
+            GraphStates.waiting_delete_id,
+        )
+
+        dp.message.register(
+            memory_input_handler,
+            MemoryStates.waiting_save,
+        )
+        dp.message.register(
+            memory_input_handler,
+            MemoryStates.waiting_search,
+        )
+        dp.message.register(
+            memory_input_handler,
+            MemoryStates.waiting_delete,
+        )
+
         await dp.start_polling(bot)
+
     finally:
-        await close_redis()
-        await close_db()
+        # Stop background services first
+        if scheduler_started:
+            await stop_scheduler()
+
+        await stop_all_tasks()
+
+        # Close external connections
+        if redis_initialized:
+            await close_redis()
+
+        if db_initialized:
+            await close_db()
+
         await bot.session.close()
 
 
