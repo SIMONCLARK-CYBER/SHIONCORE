@@ -1,24 +1,23 @@
-
 import os
 import time
 import shutil
 import logging
+import psutil
 
 logger = logging.getLogger("SHION_CORE.monitor")
 
 _started_at = time.monotonic()
+_process = psutil.Process(os.getpid())
 
 
 def get_system_stats() -> dict:
     try:
-        import psutil
-
         memory = psutil.virtual_memory()
-        cpu = psutil.cpu_percent(interval=0.2)
         disk = shutil.disk_usage(os.getcwd())
 
         return {
-            "cpu_percent": cpu,
+            "status": "online",
+            "cpu_percent": psutil.cpu_percent(interval=0.2),
             "ram_total_mb": round(memory.total / 1024**2, 2),
             "ram_used_mb": round(memory.used / 1024**2, 2),
             "ram_percent": memory.percent,
@@ -27,19 +26,17 @@ def get_system_stats() -> dict:
             "disk_percent": round(
                 disk.used / disk.total * 100, 2
             ) if disk.total else 0,
+            "process_ram_mb": round(
+                _process.memory_info().rss / 1024**2, 2
+            ),
             "process_uptime_seconds": round(
                 time.monotonic() - _started_at, 2
             ),
         }
 
-    except ImportError:
-        logger.exception("psutil is not installed")
-        return {
-            "error": "psutil is not installed"
-        }
-
     except Exception:
         logger.exception("System monitoring failed")
         return {
-            "error": "Unable to collect system statistics"
+            "status": "error",
+            "message": "Unable to collect system statistics",
         }
