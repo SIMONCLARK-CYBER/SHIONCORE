@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from database.database import SessionLocal
+from core.i18n import get_user_language, t
 
 router = Router(name="notification_center")
 logger = logging.getLogger("SHION_CORE.notifications")
@@ -32,6 +33,11 @@ def is_admin(user_id: int) -> bool:
     return user_id in settings.admins
 
 
+async def tr(user_id: int, key: str, **kwargs) -> str:
+    language = await get_user_language(user_id)
+    return t(language, key, **kwargs)
+
+
 @router.message(Command("notify_admins"))
 async def notify_admins(message: Message):
     if not message.from_user or not is_admin(message.from_user.id):
@@ -41,14 +47,14 @@ async def notify_admins(message: Message):
 
     if not content:
         await message.answer(
-            "روش استفاده:\n"
-            "<code>/notify_admins متن اعلان</code>",
-            parse_mode="HTML",
+            await tr(message.from_user.id, "notification_usage")
         )
         return
 
     if len(content) > 3500:
-        await message.answer("متن اعلان نباید بیشتر از ۳۵۰۰ کاراکتر باشد.")
+        await message.answer(
+            await tr(message.from_user.id, "notification_too_long")
+        )
         return
 
     await ensure_table()
@@ -57,9 +63,12 @@ async def notify_admins(message: Message):
 
     for admin_id in settings.admins:
         try:
+            language = await get_user_language(admin_id)
+            translated_title = t(language, "notification_admin_title")
+
             await message.bot.send_message(
                 admin_id,
-                "🔔 <b>SHION CORE | اعلان مدیریتی</b>\n\n"
+                f"🔔 <b>{html.escape(translated_title)}</b>\n\n"
                 f"{html.escape(content)}",
                 parse_mode="HTML",
             )
@@ -86,8 +95,12 @@ async def notify_admins(message: Message):
         await session.commit()
 
     await message.answer(
-        "✅ اعلان ثبت شد.\n"
-        f"تعداد تحویل موفق: {delivered} از {len(settings.admins)}"
+        await tr(
+            message.from_user.id,
+            "notification_sent",
+            delivered=delivered,
+            total=len(settings.admins),
+        )
     )
 
 
@@ -110,10 +123,15 @@ async def notifications_history(message: Message):
         rows = result.mappings().all()
 
     if not rows:
-        await message.answer("هنوز اعلانی ثبت نشده است.")
+        await message.answer(
+            await tr(message.from_user.id, "notifications_empty")
+        )
         return
 
-    lines = ["📨 <b>آخرین اعلان‌های SHION CORE</b>\n"]
+    lines = [
+        "📨 " + await tr(message.from_user.id, "notifications_title"),
+        "",
+    ]
 
     for row in rows:
         created_at = row["created_at"].strftime("%Y-%m-%d %H:%M")
@@ -122,8 +140,8 @@ async def notifications_history(message: Message):
         lines.append(
             f"🆔 <code>{row['id']}</code>\n"
             f"🕒 {created_at}\n"
-            f"👤 مدیر: <code>{row['created_by']}</code>\n"
-            f"📬 تحویل موفق: {row['delivered_count']}\n"
+            f"👤 <code>{row['created_by']}</code>\n"
+            f"📬 {row['delivered_count']}\n"
             f"📝 {content}\n"
         )
 
@@ -145,5 +163,9 @@ async def notifications_clear(message: Message):
         await session.commit()
 
     await message.answer(
-        f"🗑 تاریخچه پاک شد.\nتعداد اعلان‌های حذف‌شده: {deleted}"
+        await tr(
+            message.from_user.id,
+            "notifications_cleared",
+            deleted=deleted,
+        )
     )
