@@ -11,9 +11,9 @@ from modules.workflow_import import router as workflow_import_router
 from modules.smart_reactions import router as reactions_router
 from modules.health import router as health_router
 from modules.database_monitor import router as database_monitor_router
+from modules.redis_monitor import router as redis_monitor_router
 
 from core.workflow_commands import register_workflow_commands
-
 
 router = Router(name="shion_core")
 
@@ -27,5 +27,6 @@ router.include_router(workflow_import_router)
 router.include_router(reactions_router)
 router.include_router(health_router)
 router.include_router(database_monitor_router)
+router.include_router(redis_monitor_router)
 
 router.startup.register(register_workflow_commands)
