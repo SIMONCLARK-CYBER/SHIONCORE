@@ -18,6 +18,7 @@ from modules.user_manager import router as user_manager_router
 from modules.backup_manager import router as backup_manager_router
 from modules.analytics import router as analytics_router
 from modules.notification_center import router as notification_center_router
+from modules.plugin_manager import router as plugin_manager_router
 
 from core.workflow_commands import register_workflow_commands
 
@@ -41,5 +42,6 @@ router.include_router(user_manager_router)
 router.include_router(backup_manager_router)
 router.include_router(analytics_router)
 router.include_router(notification_center_router)
+router.include_router(plugin_manager_router)
 
 router.startup.register(register_workflow_commands)
