@@ -1,6 +1,5 @@
 import logging
 from collections import deque
-from datetime import datetime, timezone
 
 from aiogram import Router
 from aiogram.filters import Command
@@ -9,57 +8,60 @@ from aiogram.types import Message
 from app.config import settings
 
 router = Router(name="error_monitor")
-logger = logging.getLogger("SHION_CORE.error_monitor")
 
-ERRORS = deque(maxlen=100)
+ERRORS = deque(maxlen=30)
 
 
-class ErrorCapture(logging.Handler):
+class ShionErrorHandler(logging.Handler):
     def emit(self, record):
         try:
-            ERRORS.append({
-                "time": datetime.fromtimestamp(
-                    record.created, timezone.utc
-                ).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "level": record.levelname,
-                "message": self.format(record),
-            })
+            ERRORS.append(
+                self.format(record)
+            )
         except Exception:
-            self.handleError(record)
+            pass
 
 
-handler = ErrorCapture()
-handler.setLevel(logging.ERROR)
-handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
-logging.getLogger().addHandler(handler)
+error_handler = ShionErrorHandler()
+error_handler.setLevel(logging.ERROR)
+error_handler.setFormatter(
+    logging.Formatter(
+        "%(asctime)s | %(name)s | %(levelname)s | %(message)s"
+    )
+)
+
+logging.getLogger().addHandler(error_handler)
+
+
+def is_admin(user_id: int) -> bool:
+    return user_id in settings.admins
 
 
 @router.message(Command("errors"))
 async def show_errors(message: Message):
-    if not message.from_user or message.from_user.id not in settings.admins:
-        await message.answer("دسترسی غیرمجاز.")
+    if not message.from_user or not is_admin(message.from_user.id):
         return
 
     if not ERRORS:
-        await message.answer("هیچ خطایی در حافظه ثبت نشده است.")
+        await message.answer("SHION CORE: No errors recorded.")
         return
 
-    lines = ["SHION CORE — LAST ERRORS\n"]
+    output = "SHION CORE — RECENT ERRORS\n\n"
 
-    for item in list(ERRORS)[-10:]:
-        lines.append(
-            f"[{item['time']}]\n"
-            f"{item['level']}: {item['message'][:500]}\n"
-        )
+    for index, error in enumerate(list(ERRORS)[-10:], 1):
+        output += f"{index}. {error[:700]}\n\n"
 
-    await message.answer("\n".join(lines)[:4000])
+    await message.answer(output[:4000])
 
 
 @router.message(Command("errors_clear"))
 async def clear_errors(message: Message):
-    if not message.from_user or message.from_user.id not in settings.admins:
-        await message.answer("دسترسی غیرمجاز.")
+    if not message.from_user or not is_admin(message.from_user.id):
         return
 
+    count = len(ERRORS)
     ERRORS.clear()
-    await message.answer("فهرست خطاهای حافظه پاک شد.")
+
+    await message.answer(
+        f"Error log cleared.\nRemoved entries: {count}"
+    )
