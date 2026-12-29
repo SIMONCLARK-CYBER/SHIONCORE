@@ -23,4 +23,4 @@ router.include_router(workflow_export_router)
 router.include_router(workflow_import_router)
 router.include_router(reactions_router)
 
-router.startup.register(register_workflow_commands)
+router.startup.register(register_workflow_commands) 
