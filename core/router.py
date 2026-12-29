@@ -10,6 +10,7 @@ from modules.workflow_export import router as workflow_export_router
 from modules.workflow_import import router as workflow_import_router
 from modules.smart_reactions import router as reactions_router
 from modules.health import router as health_router
+from modules.database_monitor import router as database_monitor_router
 
 from core.workflow_commands import register_workflow_commands
 
@@ -25,6 +26,6 @@ router.include_router(workflow_export_router)
 router.include_router(workflow_import_router)
 router.include_router(reactions_router)
 router.include_router(health_router)
+router.include_router(database_monitor_router)
 
 router.startup.register(register_workflow_commands)
-from modules.database_monitor import router as database_monitor_router
