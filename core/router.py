@@ -7,12 +7,15 @@ from modules.workflow_rename import router as workflow_rename_router
 from modules.workflow_duplicate import router as workflow_duplicate_router
 from modules.workflow_export import router as workflow_export_router
 from modules.workflow_import import router as workflow_import_router
+
 from modules.smart_reactions import router as reactions_router
 from modules.system_status import router as system_status_router
 from modules.runtime_monitor import router as runtime_monitor_router
 from modules.error_monitor import router as error_monitor_router
+from modules.security_manager import router as security_manager_router
 
 from core.workflow_commands import register_workflow_commands
+
 
 router = Router(name="shion_core")
 
@@ -23,9 +26,11 @@ router.include_router(workflow_rename_router)
 router.include_router(workflow_duplicate_router)
 router.include_router(workflow_export_router)
 router.include_router(workflow_import_router)
+
 router.include_router(reactions_router)
 router.include_router(system_status_router)
 router.include_router(runtime_monitor_router)
 router.include_router(error_monitor_router)
+router.include_router(security_manager_router)
 
 router.startup.register(register_workflow_commands)
