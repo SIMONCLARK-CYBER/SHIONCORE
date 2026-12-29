@@ -15,6 +15,7 @@ from modules.error_monitor import router as error_monitor_router
 from modules.security_manager import router as security_manager_router
 from modules.user_manager import router as user_manager_router
 from modules.backup_manager import router as backup_manager_router
+from modules.analytics import router as analytics_router
 
 from core.workflow_commands import register_workflow_commands
 
@@ -36,5 +37,6 @@ router.include_router(error_monitor_router)
 router.include_router(security_manager_router)
 router.include_router(user_manager_router)
 router.include_router(backup_manager_router)
+router.include_router(analytics_router)
 
 router.startup.register(register_workflow_commands)
