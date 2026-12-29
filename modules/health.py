@@ -1,3 +1,5 @@
+
+import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -8,65 +10,63 @@ from sqlalchemy import text
 
 from app.config import settings
 from database.database import SessionLocal
-from core.redis import get_redis
-from core.system_monitor import get_system_stats
 
 router = Router(name="health")
-
 logger = logging.getLogger("SHION_CORE.health")
 
 
-async def get_health_report():
-    database_ok = False
-    redis_ok = False
+def is_admin(user_id: int) -> bool:
+    return user_id in settings.admins
 
-    try:
-        async with SessionLocal() as session:
-            await session.execute(text("SELECT 1"))
-        database_ok = True
-    except Exception:
-        logger.exception("Database health check failed")
 
-    try:
-        redis_ok = bool(await get_redis().ping())
-    except Exception:
-        logger.exception("Redis health check failed")
+async def check_database():
+    async with SessionLocal() as session:
+        await asyncio.wait_for(
+            session.execute(text("SELECT 1")),
+            timeout=5,
+        )
+    return True
 
-    return {
-        "status": "online" if database_ok and redis_ok else "degraded",
-        "database": database_ok,
-        "redis": redis_ok,
-        "system": get_system_stats(),
-        "time": datetime.now(timezone.utc).isoformat(),
-    }
+
+async def check_telegram(message: Message):
+    await asyncio.wait_for(message.bot.get_me(), timeout=5)
+    return True
 
 
 @router.message(Command("health"))
 async def health_command(message: Message):
-    if message.from_user.id not in settings.admins:
-        await message.answer("Access denied.")
+    if not message.from_user or not is_admin(message.from_user.id):
+        await message.answer("دسترسی غیرمجاز.")
         return
 
-    report = await get_health_report()
-    system = report["system"]
+    database_status = "❌ Offline"
+    telegram_status = "❌ Offline"
 
-    lines = [
-        "⚙️ <b>SHION CORE HEALTH</b>",
-        "",
-        f"Status: <b>{report['status'].upper()}</b>",
-        f"Database: {'🟢 Online' if report['database'] else '🔴 Offline'}",
-        f"Redis: {'🟢 Online' if report['redis'] else '🔴 Offline'}",
-        "",
-    ]
+    try:
+        await check_database()
+        database_status = "✅ Online"
+    except Exception:
+        logger.exception("Database health check failed")
 
-    if system.get("status") != "error":
-        lines.extend([
-            f"CPU: {system['cpu_percent']}%",
-            f"RAM: {system['ram_percent']}%",
-            f"Disk: {system['disk_percent']}%",
-            f"Process RAM: {system['process_ram_mb']} MB",
-        ])
-    else:
-        lines.append("System metrics unavailable.")
+    try:
+        await check_telegram(message)
+        telegram_status = "✅ Online"
+    except Exception:
+        logger.exception("Telegram health check failed")
 
-    await message.answer("\n".join(lines))
+    healthy = (
+        database_status.startswith("✅")
+        and telegram_status.startswith("✅")
+    )
+
+    status = "🟢 HEALTHY" if healthy else "🔴 DEGRADED"
+
+    report = (
+        "SHION CORE — HEALTH CHECK\n\n"
+        f"Status: {status}\n"
+        f"PostgreSQL: {database_status}\n"
+        f"Telegram API: {telegram_status}\n\n"
+        f"Time: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}"
+    )
+
+    await message.answer(report)
