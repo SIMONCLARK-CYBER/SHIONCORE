@@ -30,3 +30,4 @@ router.include_router(database_monitor_router)
 router.include_router(redis_monitor_router)
 
 router.startup.register(register_workflow_commands)
+from modules.system_status import router as system_status_router
