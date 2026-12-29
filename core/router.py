@@ -27,3 +27,4 @@ router.include_router(reactions_router)
 router.include_router(health_router)
 
 router.startup.register(register_workflow_commands)
+from modules.database_monitor import router as database_monitor_router
