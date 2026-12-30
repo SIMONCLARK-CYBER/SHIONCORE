@@ -1,5 +1,6 @@
 
 import asyncio
+import os
 
 from aiogram import F
 from aiogram.filters import CommandStart
@@ -15,25 +16,18 @@ from aiogram.types import (
 from sqlalchemy import select, delete
 
 from app.bot import bot, dp
+from app.config import settings
 from core.router import router
 from core.logger import setup_logger
 from core.i18n import normalize_language, SUPPORTED_LANGUAGES, t
 from core.redis import init_redis, close_redis
 from core.users import get_internal_user_id
 from core.activity_middleware import ActivityLoggingMiddleware
-from core.workflow_scheduler import (
-    start_scheduler,
-    stop_scheduler,
-)
+from core.workflow_scheduler import start_scheduler, stop_scheduler
 from core.task_manager import stop_all_tasks
 
 from database.database import init_db, close_db, SessionLocal
-from database.models import (
-    User,
-    GraphNode,
-    GraphEdge,
-    Memory,
-)
+from database.models import User, GraphNode, GraphEdge, Memory
 
 
 class GraphStates(StatesGroup):
@@ -161,16 +155,22 @@ def main_menu(language):
     keyboard = []
 
     for index in range(0, len(modules), 2):
-        keyboard.append([
+        row = [
             InlineKeyboardButton(
                 text=t(language, modules[index]),
                 callback_data=f"menu:{modules[index]}",
-            ),
-            InlineKeyboardButton(
-                text=t(language, modules[index + 1]),
-                callback_data=f"menu:{modules[index + 1]}",
-            ),
-        ])
+            )
+        ]
+
+        if index + 1 < len(modules):
+            row.append(
+                InlineKeyboardButton(
+                    text=t(language, modules[index + 1]),
+                    callback_data=f"menu:{modules[index + 1]}",
+                )
+            )
+
+        keyboard.append(row)
 
     keyboard.append([
         InlineKeyboardButton(
@@ -528,6 +528,8 @@ async def memory_input_handler(message, state):
 async def main():
     setup_logger()
 
+    os.makedirs(settings.STORAGE_PATH, exist_ok=True)
+
     db_initialized = False
     redis_initialized = False
     scheduler_started = False
@@ -539,8 +541,6 @@ async def main():
         await init_redis()
         redis_initialized = True
 
-        # Install activity logging at Dispatcher level.
-        # This covers root handlers and included routers.
         activity_middleware = ActivityLoggingMiddleware()
         dp.message.outer_middleware(activity_middleware)
         dp.callback_query.outer_middleware(activity_middleware)
@@ -645,20 +645,12 @@ async def main():
             action = callback.data.split(":", 1)[1]
 
             if action == "create_node":
-                await state.set_state(
-                    GraphStates.waiting_node_name
-                )
-                await callback.message.answer(
-                    t(language, "prompt_node")
-                )
+                await state.set_state(GraphStates.waiting_node_name)
+                await callback.message.answer(t(language, "prompt_node"))
 
             elif action == "connect_nodes":
-                await state.set_state(
-                    GraphStates.waiting_connection
-                )
-                await callback.message.answer(
-                    t(language, "prompt_connect")
-                )
+                await state.set_state(GraphStates.waiting_connection)
+                await callback.message.answer(t(language, "prompt_connect"))
 
             elif action == "show_graph":
                 await show_graph_nodes(
@@ -667,20 +659,14 @@ async def main():
                 )
 
             elif action == "delete_node":
-                await state.set_state(
-                    GraphStates.waiting_delete_id
-                )
+                await state.set_state(GraphStates.waiting_delete_id)
                 await callback.message.answer(
                     t(language, "prompt_node_delete")
                 )
 
             elif action == "save_memory":
-                await state.set_state(
-                    MemoryStates.waiting_save
-                )
-                await callback.message.answer(
-                    t(language, "prompt_save")
-                )
+                await state.set_state(MemoryStates.waiting_save)
+                await callback.message.answer(t(language, "prompt_save"))
 
             elif action == "show_memories":
                 await show_memories(
@@ -689,17 +675,13 @@ async def main():
                 )
 
             elif action == "search_memory":
-                await state.set_state(
-                    MemoryStates.waiting_search
-                )
+                await state.set_state(MemoryStates.waiting_search)
                 await callback.message.answer(
                     t(language, "prompt_memory_search")
                 )
 
             elif action == "delete_memory":
-                await state.set_state(
-                    MemoryStates.waiting_delete
-                )
+                await state.set_state(MemoryStates.waiting_delete)
                 await callback.message.answer(
                     t(language, "prompt_memory_delete")
                 )
@@ -708,9 +690,7 @@ async def main():
                 prompt_key = PROMPTS.get(action)
 
                 if prompt_key:
-                    await callback.message.answer(
-                        t(language, prompt_key)
-                    )
+                    await callback.message.answer(t(language, prompt_key))
                 elif action == "download_help":
                     await callback.message.answer(
                         t(language, "download_help")
