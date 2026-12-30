@@ -3,13 +3,14 @@ import asyncio
 import ipaddress
 import logging
 import os
-import tempfile
 import socket
+import tempfile
 
 from pathlib import Path
-from urllib.parse import urlparse
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlparse
+
+import aiofiles
+import aiohttp
 
 from aiogram import Router
 from aiogram.filters import Command
@@ -24,95 +25,180 @@ from modules.music_history import record_download, get_download_history
 router = Router(name="music_downloader")
 logger = logging.getLogger("SHION_CORE.music_downloader")
 
+ALLOWED_EXTENSIONS = {
+    ".mp3", ".m4a", ".wav", ".flac",
+    ".ogg", ".opus", ".aac", ".wma",
+}
+
+ALLOWED_MIMES = {
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/aac",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/flac",
+    "audio/ogg",
+    "audio/opus",
+    "audio/x-ms-wma",
+}
+
+MAX_REDIRECTS = 3
+CHUNK_SIZE = 65536
+
 
 def validate_url(url: str) -> str:
-    parsed = urlparse(url.strip())
+    url = url.strip()
+    parsed = urlparse(url)
 
     if parsed.scheme not in {"http", "https"}:
         raise ValueError("Only HTTP and HTTPS links are supported.")
 
-    if not parsed.hostname or parsed.username or parsed.password:
+    if not parsed.hostname:
         raise ValueError("Invalid URL.")
 
-    addresses = socket.getaddrinfo(
-        parsed.hostname,
-        parsed.port or (443 if parsed.scheme == "https" else 80),
-        type=socket.SOCK_STREAM,
+    if parsed.username or parsed.password:
+        raise ValueError("URL credentials are not allowed.")
+
+    if parsed.port and not 1 <= parsed.port <= 65535:
+        raise ValueError("Invalid port.")
+
+    return url
+
+
+class PublicOnlyResolver(aiohttp.abc.AbstractResolver):
+    async def resolve(
+        self,
+        host,
+        port=0,
+        family=socket.AF_UNSPEC,
+    ):
+        loop = asyncio.get_running_loop()
+
+        try:
+            results = await loop.getaddrinfo(
+                host,
+                port,
+                family=family,
+                type=socket.SOCK_STREAM,
+            )
+        except OSError as exc:
+            raise OSError("DNS resolution failed.") from exc
+
+        resolved = []
+
+        for address_family, socktype, proto, canonname, sockaddr in results:
+            ip = ipaddress.ip_address(sockaddr[0])
+
+            if not ip.is_global:
+                raise OSError("Non-public destination rejected.")
+
+            resolved.append({
+                "hostname": host,
+                "host": ip.compressed,
+                "port": port,
+                "family": address_family,
+                "proto": proto,
+                "flags": 0,
+            })
+
+        if not resolved:
+            raise OSError("No valid destination found.")
+
+        return resolved
+
+    async def close(self):
+        return None
+
+
+async def download_file(url: str, destination: str) -> str:
+    timeout = aiohttp.ClientTimeout(
+        total=settings.MUSIC_DOWNLOAD_TIMEOUT
     )
 
-    if not addresses:
-        raise ValueError("Server unavailable.")
+    connector = aiohttp.TCPConnector(
+        resolver=PublicOnlyResolver(),
+        use_dns_cache=False,
+        limit=1,
+    )
 
-    for address in addresses:
-        if not ipaddress.ip_address(address[4][0]).is_global:
-            raise ValueError("Server address is not allowed.")
+    current_url = validate_url(url)
 
-    return url.strip()
-
-
-def download_file(url: str, destination: str) -> str:
-    request = Request(
-        url,
+    async with aiohttp.ClientSession(
+        timeout=timeout,
+        connector=connector,
         headers={"User-Agent": "SHION-CORE/1.0"},
-    )
+    ) as session:
 
-    with urlopen(
-        request,
-        timeout=settings.MUSIC_DOWNLOAD_TIMEOUT,
-    ) as response:
+        for redirect_count in range(MAX_REDIRECTS + 1):
+            async with session.get(
+                current_url,
+                allow_redirects=False,
+            ) as response:
 
-        final_url = response.geturl()
+                if response.status in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("Location")
 
-        if urlparse(final_url).hostname != urlparse(url).hostname:
-            raise ValueError("Cross-host redirect rejected.")
+                    if not location:
+                        raise ValueError("Invalid redirect.")
 
-        content_type = (
-            response.headers.get_content_type() or ""
-        ).lower()
+                    if redirect_count >= MAX_REDIRECTS:
+                        raise ValueError("Too many redirects.")
 
-        filename = Path(
-            urlparse(final_url).path
-        ).name or "audio"
+                    current_url = validate_url(
+                        urljoin(current_url, location)
+                    )
+                    continue
 
-        extension = Path(filename).suffix.lower()
+                response.raise_for_status()
 
-        allowed_extensions = {
-            ".mp3", ".m4a", ".wav", ".flac",
-            ".ogg", ".opus", ".aac", ".wma",
-        }
+                content_type = (
+                    response.headers.get("Content-Type", "")
+                    .split(";", 1)[0]
+                    .strip()
+                    .lower()
+                )
 
-        allowed_mimes = {
-            "audio/mpeg", "audio/mp4", "audio/aac",
-            "audio/wav", "audio/x-wav", "audio/flac",
-            "audio/ogg", "audio/opus", "audio/x-ms-wma",
-        }
+                filename = (
+                    Path(urlparse(str(response.url)).path).name
+                    or "audio"
+                )
 
-        if (
-            content_type not in allowed_mimes
-            and extension not in allowed_extensions
-        ):
-            raise ValueError("Unsupported audio file.")
+                extension = Path(filename).suffix.lower()
 
-        total = 0
+                if (
+                    content_type not in ALLOWED_MIMES
+                    and extension not in ALLOWED_EXTENSIONS
+                ):
+                    raise ValueError("Unsupported audio file.")
 
-        with open(destination, "wb") as output:
-            while True:
-                chunk = response.read(65536)
+                content_length = response.headers.get("Content-Length")
 
-                if not chunk:
-                    break
+                if content_length:
+                    try:
+                        if int(content_length) > settings.MUSIC_MAX_FILE_SIZE:
+                            raise ValueError("File size limit exceeded.")
+                    except ValueError as exc:
+                        if str(exc) == "File size limit exceeded.":
+                            raise
+                        raise ValueError("Invalid content length.")
 
-                total += len(chunk)
+                total = 0
 
-                if total > settings.MUSIC_MAX_FILE_SIZE:
-                    raise ValueError("File size limit exceeded.")
+                async with aiofiles.open(destination, "wb") as output:
+                    async for chunk in response.content.iter_chunked(CHUNK_SIZE):
+                        total += len(chunk)
 
-                output.write(chunk)
+                        if total > settings.MUSIC_MAX_FILE_SIZE:
+                            raise ValueError("File size limit exceeded.")
 
-    if total == 0:
-        raise ValueError("Empty audio file.")
+                        await output.write(chunk)
 
-    return filename
+                if total == 0:
+                    raise ValueError("Empty audio file.")
+
+                return filename
+
+    raise ValueError("Download failed.")
 
 
 @router.message(Command("download"))
@@ -121,17 +207,14 @@ async def download_command(message: Message):
 
     if len(parts) != 2:
         await message.answer(
-            "Usage:\n"
-            "/download https://example.com/audio.mp3"
+            "Usage:\n/download https://example.com/audio.mp3"
         )
         return
 
     user_id = message.from_user.id
 
     if not await acquire_download(user_id):
-        await message.answer(
-            "Download limit reached. Try again later."
-        )
+        await message.answer("Download limit reached. Try again later.")
         return
 
     status = await message.answer("Preparing download...")
@@ -139,6 +222,8 @@ async def download_command(message: Message):
 
     try:
         url = validate_url(parts[1])
+
+        os.makedirs(settings.STORAGE_PATH, exist_ok=True)
 
         with tempfile.NamedTemporaryFile(
             suffix=".audio",
@@ -148,11 +233,7 @@ async def download_command(message: Message):
             temp_path = temp.name
 
         async with download_slot():
-            filename = await asyncio.to_thread(
-                download_file,
-                url,
-                temp_path,
-            )
+            filename = await download_file(url, temp_path)
 
             metadata = normalize_metadata({
                 "title": Path(filename).stem,
@@ -163,10 +244,7 @@ async def download_command(message: Message):
             await status.edit_text("Uploading audio...")
 
             await message.answer_audio(
-                audio=FSInputFile(
-                    temp_path,
-                    filename=filename,
-                ),
+                audio=FSInputFile(temp_path, filename=filename),
                 caption=metadata_caption(metadata),
             )
 
@@ -179,7 +257,12 @@ async def download_command(message: Message):
 
         await status.delete()
 
-    except (ValueError, HTTPError, URLError, TimeoutError) as exc:
+    except (
+        ValueError,
+        aiohttp.ClientError,
+        asyncio.TimeoutError,
+        OSError,
+    ) as exc:
         logger.warning("Download failed: %s", exc)
         await status.edit_text(f"Download failed: {exc}")
 
@@ -217,9 +300,9 @@ async def music_history_command(message: Message):
             )
 
             lines.append(
-                f"\n{index}. {item.title}\n"
-                f"Artist: {item.artist}\n"
-                f"Date: {date}"
+                f"\n{index}. {item.title}"
+                f"\nArtist: {item.artist}"
+                f"\nDate: {date}"
             )
 
         await message.answer("\n".join(lines))
