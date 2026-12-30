@@ -29,10 +29,12 @@ from modules.redis_monitor import router as redis_monitor_router
 from modules.admin_dashboard import router as admin_dashboard_router
 from modules.command_center import router as command_center_router
 from modules.security_audit import router as security_audit_router
+from modules.task_queue import router as task_queue_router
 
 
 router = Router(name="shion_core")
 
+# Security middleware
 install_security(router)
 
 # Workflow
@@ -45,18 +47,18 @@ router.include_router(workflow_duplicate_router)
 router.include_router(workflow_export_router)
 router.include_router(workflow_import_router)
 
-# Smart Reactions
+# Smart reactions
 router.include_router(reactions_router)
 
-# Monitoring
+# System monitoring
 router.include_router(system_status_router)
 router.include_router(runtime_monitor_router)
 router.include_router(error_monitor_router)
 router.include_router(database_monitor_router)
 router.include_router(redis_monitor_router)
-router.include_router(admin_dashboard_router)
 
-# Management
+# Administration
+router.include_router(admin_dashboard_router)
 router.include_router(security_manager_router)
 router.include_router(security_audit_router)
 router.include_router(user_manager_router)
@@ -64,8 +66,10 @@ router.include_router(backup_manager_router)
 router.include_router(analytics_router)
 router.include_router(notification_center_router)
 router.include_router(plugin_manager_router)
-
-# Command Center
 router.include_router(command_center_router)
 
+# Task queue
+router.include_router(task_queue_router)
+
+# Register Telegram commands
 router.startup.register(register_workflow_commands)
