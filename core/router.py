@@ -1,4 +1,3 @@
-
 from aiogram import Router
 
 from core.security_core import install_security
@@ -32,10 +31,14 @@ from modules.security_audit import router as security_audit_router
 from modules.task_queue import router as task_queue_router
 from modules.task_monitoring import router as task_monitoring_router
 
+from modules.music_downloader import router as music_downloader_router
+
 
 router = Router(name="shion_core")
 
 install_security(router)
+
+router.include_router(music_downloader_router)
 
 router.include_router(workflow_scheduling_router)
 router.include_router(flow_router)
@@ -50,21 +53,19 @@ router.include_router(reactions_router)
 router.include_router(system_status_router)
 router.include_router(runtime_monitor_router)
 router.include_router(error_monitor_router)
-
 router.include_router(database_monitor_router)
 router.include_router(redis_monitor_router)
-router.include_router(admin_dashboard_router)
 
+router.include_router(admin_dashboard_router)
 router.include_router(security_manager_router)
 router.include_router(security_audit_router)
 router.include_router(user_manager_router)
 router.include_router(backup_manager_router)
-
 router.include_router(analytics_router)
 router.include_router(notification_center_router)
 router.include_router(plugin_manager_router)
-router.include_router(command_center_router)
 
+router.include_router(command_center_router)
 router.include_router(task_queue_router)
 router.include_router(task_monitoring_router)
 
