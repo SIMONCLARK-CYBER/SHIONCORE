@@ -1,107 +1,61 @@
 
-import logging
-
-from datetime import datetime, timezone
+from datetime import timezone
 
 from aiogram import Router
 from aiogram.types import Message
-from sqlalchemy import (
-    BigInteger,
-    DateTime,
-    Integer,
-    String,
-    Text,
-    select,
-    desc,
-)
-from sqlalchemy.orm import Mapped, mapped_column
 
-from database.database import SessionLocal
-from database.models import Base
-from core.security_core import require_admin
+from core.security_core import (
+    require_admin,
+    get_audit_logs,
+)
 
 
 router = Router(name="security_audit")
-logger = logging.getLogger("SHION_CORE.audit")
-
-
-class SecurityAuditLog(Base):
-    __tablename__ = "shion_security_audit_logs"
-
-    id: Mapped[int] = mapped_column(
-        Integer,
-        primary_key=True,
-    )
-
-    user_id: Mapped[int | None] = mapped_column(
-        BigInteger,
-        nullable=True,
-        index=True,
-    )
-
-    event: Mapped[str] = mapped_column(
-        String(100),
-        nullable=False,
-        index=True,
-    )
-
-    details: Mapped[str] = mapped_column(
-        Text,
-        default="",
-    )
-
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(timezone.utc),
-        index=True,
-    )
-
-
-async def save_audit_event(
-    event: str,
-    user_id: int | None = None,
-    details: str = "",
-):
-    async with SessionLocal() as session:
-        record = SecurityAuditLog(
-            event=event[:100],
-            user_id=user_id,
-            details=details[:2000],
-        )
-
-        session.add(record)
-        await session.commit()
 
 
 @router.message(lambda message: message.text == "/security_audit")
 async def security_audit_handler(message: Message):
+
     if not await require_admin(message):
         return
 
-    async with SessionLocal() as session:
-        result = await session.scalars(
-            select(SecurityAuditLog)
-            .order_by(desc(SecurityAuditLog.id))
-            .limit(30)
-        )
-        records = result.all()
+    records = await get_audit_logs(30)
 
     if not records:
-        await message.answer("No security audit events found.")
+        await message.answer(
+            "No security audit events found."
+        )
         return
 
     lines = ["<b>SHION SECURITY AUDIT</b>"]
 
     for record in records:
-        timestamp = record.created_at.strftime(
-            "%Y-%m-%d %H:%M:%S"
+        timestamp = record.created_at
+
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(
+                tzinfo=timezone.utc
+            )
+
+        timestamp = timestamp.strftime(
+            "%Y-%m-%d %H:%M:%S UTC"
+        )
+
+        details = (
+            record.details
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
         )
 
         lines.append(
             f"\n<b>Event:</b> {record.event}\n"
             f"<b>User:</b> {record.user_id or 'System'}\n"
             f"<b>Time:</b> {timestamp}\n"
-            f"<b>Details:</b> {record.details[:200]}"
+            f"<b>Details:</b> {details[:200]}"
         )
 
-    await message.answer("\n".join(lines))
+    output = "\n".join(lines)
+
+    for start in range(0, len(output), 3900):
+        await message.answer(output[start:start + 3900])
