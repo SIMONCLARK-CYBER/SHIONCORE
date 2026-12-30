@@ -3,8 +3,6 @@ import asyncio
 import json
 import logging
 
-from datetime import datetime, timezone, timedelta
-
 from aiogram import Router, Bot
 from aiogram.filters import Command
 from aiogram.types import Message
@@ -20,9 +18,8 @@ logger = logging.getLogger("SHION_CORE.task_queue")
 
 WORKER_POLL_INTERVAL = 2
 MAX_ATTEMPTS = 3
-STALE_TASK_SECONDS = 300
 
-worker_task: asyncio.Task | None = None
+worker_task = None
 worker_stopping = False
 
 
@@ -45,11 +42,11 @@ async def ensure_table():
                 max_attempts INTEGER NOT NULL DEFAULT 3,
                 task_type VARCHAR(50) NOT NULL DEFAULT 'manual',
                 payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-                last_error TEXT NULL,
+                last_error TEXT,
                 available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                completed_at TIMESTAMPTZ NULL
+                completed_at TIMESTAMPTZ
             )
         """))
 
@@ -59,10 +56,10 @@ async def ensure_table():
             "ALTER TABLE shion_tasks ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 3",
             "ALTER TABLE shion_tasks ADD COLUMN IF NOT EXISTS task_type VARCHAR(50) NOT NULL DEFAULT 'manual'",
             "ALTER TABLE shion_tasks ADD COLUMN IF NOT EXISTS payload JSONB NOT NULL DEFAULT '{}'::jsonb",
-            "ALTER TABLE shion_tasks ADD COLUMN IF NOT EXISTS last_error TEXT NULL",
+            "ALTER TABLE shion_tasks ADD COLUMN IF NOT EXISTS last_error TEXT",
             "ALTER TABLE shion_tasks ADD COLUMN IF NOT EXISTS available_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
             "ALTER TABLE shion_tasks ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
-            "ALTER TABLE shion_tasks ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ NULL",
+            "ALTER TABLE shion_tasks ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ",
         ]
 
         for migration in migrations:
@@ -91,13 +88,15 @@ async def add_task(
                     title,
                     task_type,
                     payload,
-                    priority
+                    priority,
+                    max_attempts
                 )
                 VALUES (
                     :title,
                     :task_type,
                     CAST(:payload AS JSONB),
-                    :priority
+                    :priority,
+                    :max_attempts
                 )
                 RETURNING id
             """),
@@ -106,6 +105,7 @@ async def add_task(
                 "task_type": task_type,
                 "payload": json.dumps(payload or {}),
                 "priority": priority,
+                "max_attempts": MAX_ATTEMPTS,
             },
         )
 
@@ -147,12 +147,12 @@ async def complete_task(task_id: int):
         await session.execute(
             text("""
                 UPDATE shion_tasks
-                SET
-                    status = 'done',
+                SET status = 'done',
                     completed_at = NOW(),
                     updated_at = NOW(),
                     last_error = NULL
                 WHERE id = :task_id
+                  AND status = 'running'
             """),
             {"task_id": task_id},
         )
@@ -160,26 +160,23 @@ async def complete_task(task_id: int):
 
 
 async def fail_task(task: dict, error: Exception):
-    task_id = task["id"]
     attempts = task["attempts"]
     max_attempts = task["max_attempts"]
-
-    error_message = str(error)[:2000]
 
     async with SessionLocal() as session:
         if attempts >= max_attempts:
             await session.execute(
                 text("""
                     UPDATE shion_tasks
-                    SET
-                        status = 'failed',
+                    SET status = 'failed',
                         last_error = :error,
                         updated_at = NOW()
                     WHERE id = :task_id
+                      AND status = 'running'
                 """),
                 {
-                    "task_id": task_id,
-                    "error": error_message,
+                    "task_id": task["id"],
+                    "error": str(error)[:2000],
                 },
             )
         else:
@@ -188,16 +185,16 @@ async def fail_task(task: dict, error: Exception):
             await session.execute(
                 text("""
                     UPDATE shion_tasks
-                    SET
-                        status = 'pending',
+                    SET status = 'pending',
                         available_at = NOW() + make_interval(secs => :delay),
                         last_error = :error,
                         updated_at = NOW()
                     WHERE id = :task_id
+                      AND status = 'running'
                 """),
                 {
-                    "task_id": task_id,
-                    "error": error_message,
+                    "task_id": task["id"],
+                    "error": str(error)[:2000],
                     "delay": delay,
                 },
             )
@@ -223,30 +220,23 @@ async def recover_stale_tasks():
             WHERE status = 'running'
               AND updated_at < NOW() - INTERVAL '5 minutes'
         """))
-
         await session.commit()
 
 
 async def execute_task(bot: Bot, task: dict):
     payload = task["payload"] or {}
 
-    if task["title"] is None:
-        raise ValueError("Task title is missing")
-
     if not isinstance(payload, dict):
         raise ValueError("Invalid task payload")
-
-    if task.get("max_attempts", 0) < 1:
-        raise ValueError("Invalid maximum attempts")
 
     chat_id = payload.get("chat_id")
     message_text = payload.get("message")
 
     if not isinstance(chat_id, int):
-        raise ValueError("Invalid chat_id")
+        raise ValueError("Invalid chat ID")
 
     if not isinstance(message_text, str) or not message_text.strip():
-        raise ValueError("Message content is empty")
+        raise ValueError("Message is empty")
 
     await bot.send_message(
         chat_id=chat_id,
@@ -259,20 +249,13 @@ async def process_task(bot: Bot, task: dict):
         await execute_task(bot, task)
         await complete_task(task["id"])
 
-        logger.info(
-            "Task %s completed successfully",
-            task["id"],
-        )
+        logger.info("Task %s completed", task["id"])
 
     except asyncio.CancelledError:
         raise
 
     except Exception as error:
-        logger.exception(
-            "Task %s execution failed",
-            task["id"],
-        )
-
+        logger.exception("Task %s failed", task["id"])
         await fail_task(task, error)
 
 
@@ -297,7 +280,7 @@ async def worker_loop(bot: Bot):
             break
 
         except Exception:
-            logger.exception("Task Worker loop error")
+            logger.exception("Worker loop error")
             await asyncio.sleep(5)
 
     logger.info("Task Worker stopped")
@@ -312,13 +295,12 @@ async def start_task_worker(bot: Bot):
         return
 
     worker_stopping = False
-
     worker_task = asyncio.create_task(
         worker_loop(bot),
         name="shion-task-worker",
     )
 
-    logger.info("Task Worker initialization completed")
+    logger.info("Task Worker initialized")
 
 
 async def stop_task_worker():
@@ -339,10 +321,6 @@ async def stop_task_worker():
     logger.info("Task Worker shutdown completed")
 
 
-# --------------------------------------------------
-# Telegram Commands
-# --------------------------------------------------
-
 @router.message(Command("task_add"))
 async def task_add(message: Message):
     if not is_admin(message):
@@ -350,17 +328,13 @@ async def task_add(message: Message):
 
     parts = message.text.split(maxsplit=1)
 
-    if len(parts) < 2:
-        await message.answer(
-            "Usage: /task_add Your task title"
-        )
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer("Usage: /task_add TASK_TITLE")
         return
 
     task_id = await add_task(parts[1].strip())
 
-    await message.answer(
-        f"Manual task #{task_id} created."
-    )
+    await message.answer(f"Manual task #{task_id} created.")
 
 
 @router.message(Command("task_add_message"))
@@ -370,46 +344,26 @@ async def task_add_message(message: Message):
 
     parts = message.text.split(maxsplit=1)
 
-    if len(parts) < 2:
+    if len(parts) < 2 or not parts[1].strip():
         await message.answer(
-            "Usage:\n"
-            "/task_add_message CHAT_ID | MESSAGE"
+            "Usage:\n/task_add_message Your message"
         )
         return
 
-    chat_text, separator, body = parts[1].partition("|")
-
-    if not separator:
-        await message.answer(
-            "Separate CHAT_ID and MESSAGE with |"
-        )
-        return
-
-    try:
-        chat_id = int(chat_text.strip())
-    except ValueError:
-        await message.answer("Invalid chat ID.")
-        return
-
-    body = body.strip()
-
-    if not body:
-        await message.answer("Message cannot be empty.")
-        return
+    body = parts[1].strip()
 
     task_id = await add_task(
-        title=f"Send Telegram message to {chat_id}",
+        title=f"Send message to chat {message.chat.id}",
         task_type="send_message",
         payload={
-            "chat_id": chat_id,
+            "chat_id": message.chat.id,
             "message": body,
         },
-        priority=3,
     )
 
     await message.answer(
         f"Message task #{task_id} queued.\n"
-        "The Worker will process it automatically."
+        "Worker will send it automatically."
     )
 
 
@@ -422,25 +376,10 @@ async def task_list(message: Message):
 
     async with SessionLocal() as session:
         result = await session.execute(text("""
-            SELECT
-                id,
-                title,
-                status,
-                priority,
-                attempts,
-                max_attempts,
-                task_type,
-                last_error
+            SELECT id, title, status, priority,
+                   attempts, max_attempts, task_type, last_error
             FROM shion_tasks
-            ORDER BY
-                CASE status
-                    WHEN 'running' THEN 0
-                    WHEN 'pending' THEN 1
-                    WHEN 'failed' THEN 2
-                    ELSE 3
-                END,
-                priority ASC,
-                id DESC
+            ORDER BY priority ASC, id DESC
             LIMIT 30
         """))
 
@@ -462,9 +401,7 @@ async def task_list(message: Message):
         )
 
         if task["last_error"]:
-            lines.append(
-                f"Last error: {task['last_error'][:300]}"
-            )
+            lines.append(f"Error: {task['last_error'][:300]}")
 
         lines.append("")
 
@@ -490,9 +427,6 @@ async def task_priority(message: Message):
         )
         return
 
-    task_id = int(parts[1])
-    priority = int(parts[2])
-
     await ensure_table()
 
     async with SessionLocal() as session:
@@ -506,8 +440,8 @@ async def task_priority(message: Message):
                 RETURNING id
             """),
             {
-                "task_id": task_id,
-                "priority": priority,
+                "task_id": int(parts[1]),
+                "priority": int(parts[2]),
             },
         )
 
@@ -519,7 +453,7 @@ async def task_priority(message: Message):
         return
 
     await message.answer(
-        f"Priority of task #{task_id} set to {priority}."
+        f"Priority of task #{updated} set to {int(parts[2])}."
     )
 
 
@@ -534,16 +468,13 @@ async def task_done(message: Message):
         await message.answer("Usage: /task_done TASK_ID")
         return
 
-    task_id = int(parts[1])
-
     await ensure_table()
 
     async with SessionLocal() as session:
         result = await session.execute(
             text("""
                 UPDATE shion_tasks
-                SET
-                    status = 'done',
+                SET status = 'done',
                     completed_at = NOW(),
                     updated_at = NOW(),
                     last_error = NULL
@@ -551,21 +482,17 @@ async def task_done(message: Message):
                   AND status IN ('pending', 'failed')
                 RETURNING id
             """),
-            {"task_id": task_id},
+            {"task_id": int(parts[1])},
         )
 
         updated = result.scalar_one_or_none()
         await session.commit()
 
     if updated is None:
-        await message.answer(
-            "Task not found or cannot be completed."
-        )
+        await message.answer("Task not found or cannot be completed.")
         return
 
-    await message.answer(
-        f"Task #{task_id} marked as done."
-    )
+    await message.answer(f"Task #{updated} marked as done.")
 
 
 @router.message(Command("task_retry"))
@@ -579,16 +506,13 @@ async def task_retry(message: Message):
         await message.answer("Usage: /task_retry TASK_ID")
         return
 
-    task_id = int(parts[1])
-
     await ensure_table()
 
     async with SessionLocal() as session:
         result = await session.execute(
             text("""
                 UPDATE shion_tasks
-                SET
-                    status = 'pending',
+                SET status = 'pending',
                     attempts = 0,
                     available_at = NOW(),
                     last_error = NULL,
@@ -599,21 +523,17 @@ async def task_retry(message: Message):
                   AND task_type = 'send_message'
                 RETURNING id
             """),
-            {"task_id": task_id},
+            {"task_id": int(parts[1])},
         )
 
         updated = result.scalar_one_or_none()
         await session.commit()
 
     if updated is None:
-        await message.answer(
-            "Retry is available only for failed message tasks."
-        )
+        await message.answer("Failed message task not found.")
         return
 
-    await message.answer(
-        f"Task #{task_id} returned to pending queue."
-    )
+    await message.answer(f"Task #{updated} queued for retry.")
 
 
 @router.message(Command("task_delete"))
@@ -627,8 +547,6 @@ async def task_delete(message: Message):
         await message.answer("Usage: /task_delete TASK_ID")
         return
 
-    task_id = int(parts[1])
-
     await ensure_table()
 
     async with SessionLocal() as session:
@@ -639,19 +557,17 @@ async def task_delete(message: Message):
                   AND status != 'running'
                 RETURNING id
             """),
-            {"task_id": task_id},
+            {"task_id": int(parts[1])},
         )
 
         deleted = result.scalar_one_or_none()
         await session.commit()
 
     if deleted is None:
-        await message.answer(
-            "Task not found or currently running."
-        )
+        await message.answer("Task not found or currently running.")
         return
 
-    await message.answer(f"Task #{task_id} deleted.")
+    await message.answer(f"Task #{deleted} deleted.")
 
 
 @router.message(Command("task_stats"))
@@ -665,18 +581,10 @@ async def task_stats(message: Message):
         result = await session.execute(text("""
             SELECT
                 COUNT(*) AS total,
-                COUNT(*) FILTER (
-                    WHERE status = 'pending'
-                ) AS pending,
-                COUNT(*) FILTER (
-                    WHERE status = 'running'
-                ) AS running,
-                COUNT(*) FILTER (
-                    WHERE status = 'done'
-                ) AS done,
-                COUNT(*) FILTER (
-                    WHERE status = 'failed'
-                ) AS failed
+                COUNT(*) FILTER (WHERE status = 'pending') AS pending,
+                COUNT(*) FILTER (WHERE status = 'running') AS running,
+                COUNT(*) FILTER (WHERE status = 'done') AS done,
+                COUNT(*) FILTER (WHERE status = 'failed') AS failed
             FROM shion_tasks
         """))
 
@@ -710,6 +618,5 @@ async def task_worker_status(message: Message):
     )
 
 
-# Router lifecycle: Worker follows bot startup/shutdown.
 router.startup.register(start_task_worker)
 router.shutdown.register(stop_task_worker)
