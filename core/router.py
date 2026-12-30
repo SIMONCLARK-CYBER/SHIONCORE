@@ -64,3 +64,4 @@ router.include_router(plugin_manager_router)
 router.include_router(command_center_router)
 
 router.startup.register(register_workflow_commands)
+
