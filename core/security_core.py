@@ -6,7 +6,7 @@ from aiogram.types import Message, CallbackQuery
 from redis.exceptions import RedisError
 
 from app.config import settings
-from core.redis_manager import get_redis
+from core.redis import get_redis
 
 
 logger = logging.getLogger("SHION_CORE.security")
@@ -39,7 +39,6 @@ async def check_rate_limit(
     user_id: int,
     event_type: str = "message",
 ) -> bool:
-
     if event_type == "callback":
         limit = CALLBACK_LIMIT
         window = CALLBACK_WINDOW
@@ -80,7 +79,6 @@ async def check_rate_limit(
 
 
 class SecurityMiddleware(BaseMiddleware):
-
     async def __call__(
         self,
         handler,
@@ -104,24 +102,8 @@ class SecurityMiddleware(BaseMiddleware):
                 event_type,
             )
 
-        except RedisError:
-            logger.exception("Rate limiter Redis error")
-
-            # Fail closed: do not process requests if
-            # distributed rate limiting is unavailable.
-            if isinstance(event, Message):
-                await event.answer(
-                    "Service temporarily unavailable."
-                )
-            elif isinstance(event, CallbackQuery):
-                await event.answer(
-                    "Service temporarily unavailable.",
-                    show_alert=True,
-                )
-            return
-
-        except RuntimeError:
-            logger.exception("Redis is not initialized")
+        except (RedisError, RuntimeError):
+            logger.exception("Redis rate limiter unavailable")
 
             if isinstance(event, Message):
                 await event.answer(
@@ -139,13 +121,11 @@ class SecurityMiddleware(BaseMiddleware):
                 await event.answer(
                     "Too many requests. Please wait."
                 )
-
             elif isinstance(event, CallbackQuery):
                 await event.answer(
                     "Too many requests. Please wait.",
                     show_alert=True,
                 )
-
             return
 
         return await handler(event, data)
@@ -165,7 +145,6 @@ async def require_admin(event) -> bool:
 
         if isinstance(event, Message):
             await event.answer("Access denied.")
-
         elif isinstance(event, CallbackQuery):
             await event.answer(
                 "Access denied.",
@@ -178,14 +157,7 @@ async def require_admin(event) -> bool:
 
 
 def install_security(router):
-    router.message.outer_middleware(
-        SecurityMiddleware()
-    )
+    router.message.outer_middleware(SecurityMiddleware())
+    router.callback_query.outer_middleware(SecurityMiddleware())
 
-    router.callback_query.outer_middleware(
-        SecurityMiddleware()
-    )
-
-    logger.info(
-        "SHION CORE distributed security middleware installed"
-    )
+    logger.info("SHION CORE security middleware installed")
