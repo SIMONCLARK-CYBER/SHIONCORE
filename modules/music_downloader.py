@@ -16,6 +16,13 @@ from aiogram.filters import Command
 from aiogram.types import Message, FSInputFile
 
 from core.music_guard import acquire_download, download_slot
+from core.music_metadata import (
+    TrackMetadata,
+    normalize_metadata,
+    build_filename,
+    metadata_caption,
+)
+from modules.music_history import record_download
 
 
 router = Router(name="music_downloader")
@@ -68,14 +75,19 @@ def download_file(url: str, destination: str) -> str:
     )
 
     with urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
-        if urlparse(response.geturl()).hostname != urlparse(url).hostname:
+        final_url = response.geturl()
+
+        if urlparse(final_url).hostname != urlparse(url).hostname:
             raise ValueError("Cross-host redirect rejected.")
 
         content_type = (
             response.headers.get_content_type() or ""
         ).lower()
 
-        filename = Path(urlparse(response.geturl()).path).name or "audio"
+        filename = Path(
+            urlparse(final_url).path
+        ).name or "audio"
+
         extension = Path(filename).suffix.lower()
 
         if (
@@ -112,7 +124,9 @@ async def download_command(message: Message):
 
     if len(parts) != 2:
         await message.answer(
-            "Usage:\n/download https://example.com/audio.mp3"
+            "Usage:\n"
+            "/download https://example.com/audio.mp3\n\n"
+            "Only download audio you own or are authorized to use."
         )
         return
 
@@ -136,21 +150,43 @@ async def download_command(message: Message):
         ) as temp:
             temp_path = temp.name
 
-        semaphore = await download_slot()
-
-        async with semaphore:
-            filename = await asyncio.to_thread(
+        async with await download_slot():
+            original_filename = await asyncio.to_thread(
                 download_file,
                 url,
                 temp_path,
             )
 
+            title = Path(original_filename).stem
+
+            metadata = normalize_metadata({
+                "title": title,
+                "artist": "Unknown Artist",
+                "source": "direct",
+            })
+
+            output_filename = (
+                Path(original_filename).suffix
+                and f"{title}{Path(original_filename).suffix}"
+                or build_filename(metadata)
+            )
+
             await status.edit_text("Uploading audio...")
 
             await message.answer_audio(
-                audio=FSInputFile(temp_path, filename=filename),
-                caption="Powered by SHION CORE",
+                audio=FSInputFile(
+                    temp_path,
+                    filename=output_filename,
+                ),
+                caption=metadata_caption(metadata),
             )
+
+        await record_download(
+            user_id=user_id,
+            title=metadata.title,
+            artist=metadata.artist,
+            source="direct",
+        )
 
         await status.delete()
 
