@@ -22,6 +22,7 @@ from modules.plugin_manager import router as plugin_manager_router
 
 from modules.database_monitor import router as database_monitor_router
 from modules.redis_monitor import router as redis_monitor_router
+from modules.admin_dashboard import router as admin_dashboard_router
 
 from core.workflow_commands import register_workflow_commands
 
@@ -46,6 +47,7 @@ router.include_router(runtime_monitor_router)
 router.include_router(error_monitor_router)
 router.include_router(database_monitor_router)
 router.include_router(redis_monitor_router)
+router.include_router(admin_dashboard_router)
 
 # Management
 router.include_router(security_manager_router)
@@ -55,5 +57,4 @@ router.include_router(analytics_router)
 router.include_router(notification_center_router)
 router.include_router(plugin_manager_router)
 
-# Workflow command registration
 router.startup.register(register_workflow_commands)
