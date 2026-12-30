@@ -20,11 +20,15 @@ from modules.analytics import router as analytics_router
 from modules.notification_center import router as notification_center_router
 from modules.plugin_manager import router as plugin_manager_router
 
+from modules.database_monitor import router as database_monitor_router
+from modules.redis_monitor import router as redis_monitor_router
+
 from core.workflow_commands import register_workflow_commands
 
 
 router = Router(name="shion_core")
 
+# Workflow
 router.include_router(flow_router)
 router.include_router(workflow_status_router)
 router.include_router(workflow_details_router)
@@ -33,10 +37,17 @@ router.include_router(workflow_duplicate_router)
 router.include_router(workflow_export_router)
 router.include_router(workflow_import_router)
 
+# Smart Reactions
 router.include_router(reactions_router)
+
+# System Monitoring
 router.include_router(system_status_router)
 router.include_router(runtime_monitor_router)
 router.include_router(error_monitor_router)
+router.include_router(database_monitor_router)
+router.include_router(redis_monitor_router)
+
+# Management
 router.include_router(security_manager_router)
 router.include_router(user_manager_router)
 router.include_router(backup_manager_router)
@@ -44,4 +55,5 @@ router.include_router(analytics_router)
 router.include_router(notification_center_router)
 router.include_router(plugin_manager_router)
 
+# Workflow command registration
 router.startup.register(register_workflow_commands)
