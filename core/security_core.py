@@ -1,11 +1,12 @@
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 
 from aiogram import BaseMiddleware
 from aiogram.types import Message, CallbackQuery
-from redis.exceptions import RedisError
 
+from redis.exceptions import RedisError
 from sqlalchemy import (
     BigInteger,
     DateTime,
@@ -27,7 +28,6 @@ logger = logging.getLogger("SHION_CORE.security")
 
 MESSAGE_LIMIT = 10
 MESSAGE_WINDOW = 10
-
 CALLBACK_LIMIT = 20
 CALLBACK_WINDOW = 10
 
@@ -39,24 +39,20 @@ class SecurityAuditLog(Base):
         Integer,
         primary_key=True,
     )
-
     user_id: Mapped[int | None] = mapped_column(
         BigInteger,
         nullable=True,
         index=True,
     )
-
     event: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
         index=True,
     )
-
     details: Mapped[str] = mapped_column(
         Text,
         default="",
     )
-
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -75,17 +71,17 @@ async def save_audit_event(
 ):
     try:
         async with SessionLocal() as session:
-            record = SecurityAuditLog(
-                event=event[:100],
-                user_id=user_id,
-                details=details[:2000],
+            session.add(
+                SecurityAuditLog(
+                    event=event[:100],
+                    user_id=user_id,
+                    details=details[:2000],
+                )
             )
-
-            session.add(record)
             await session.commit()
 
     except Exception:
-        logger.exception("Could not save security audit event")
+        logger.exception("Audit persistence failed")
 
 
 def audit_event(
@@ -100,11 +96,8 @@ def audit_event(
         details[:300],
     )
 
-    import asyncio
-
     try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(
+        asyncio.get_running_loop().create_task(
             save_audit_event(event, user_id, details)
         )
     except RuntimeError:
@@ -115,7 +108,6 @@ async def check_rate_limit(
     user_id: int,
     event_type: str = "message",
 ) -> bool:
-
     if event_type == "callback":
         limit = CALLBACK_LIMIT
         window = CALLBACK_WINDOW
@@ -124,16 +116,13 @@ async def check_rate_limit(
         window = MESSAGE_WINDOW
 
     redis = get_redis()
-
     key = f"shion:ratelimit:{event_type}:{user_id}"
 
     script = """
     local current = redis.call('INCR', KEYS[1])
-
     if current == 1 then
         redis.call('EXPIRE', KEYS[1], ARGV[1])
     end
-
     return current
     """
 
@@ -156,13 +145,7 @@ async def check_rate_limit(
 
 
 class SecurityMiddleware(BaseMiddleware):
-
-    async def __call__(
-        self,
-        handler,
-        event,
-        data,
-    ):
+    async def __call__(self, handler, event, data):
         user = getattr(event, "from_user", None)
 
         if user is None:
@@ -181,7 +164,7 @@ class SecurityMiddleware(BaseMiddleware):
             )
 
         except (RedisError, RuntimeError):
-            logger.exception("Rate limiter Redis error")
+            logger.exception("Rate limiter unavailable")
 
             if isinstance(event, Message):
                 await event.answer(
@@ -204,7 +187,6 @@ class SecurityMiddleware(BaseMiddleware):
                     "Too many requests. Please wait.",
                     show_alert=True,
                 )
-
             return
 
         return await handler(event, data)
@@ -224,7 +206,6 @@ async def require_admin(event) -> bool:
 
         if isinstance(event, Message):
             await event.answer("Access denied.")
-
         elif isinstance(event, CallbackQuery):
             await event.answer(
                 "Access denied.",
@@ -243,21 +224,11 @@ async def get_audit_logs(limit: int = 30):
             .order_by(desc(SecurityAuditLog.id))
             .limit(min(max(limit, 1), 100))
         )
-
         return result.all()
 
 
 def install_security(router):
-    router.message.outer_middleware(
-        SecurityMiddleware()
-    )
+    router.message.outer_middleware(SecurityMiddleware())
+    router.callback_query.outer_middleware(SecurityMiddleware())
 
-    router.callback_query.outer_middleware(
-        SecurityMiddleware()
-    )
-
-    logger.info(
-        "SHION CORE security middleware installed"
-    )
-
-
+    logger.info("SHION CORE security middleware installed")
