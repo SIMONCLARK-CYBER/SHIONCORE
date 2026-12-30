@@ -1,22 +1,16 @@
 
-import asyncio
 import logging
-import time
-from collections import defaultdict, deque
 
 from aiogram import BaseMiddleware
 from aiogram.types import Message, CallbackQuery
+from redis.exceptions import RedisError
 
 from app.config import settings
+from core.redis_manager import get_redis
 
 
 logger = logging.getLogger("SHION_CORE.security")
 
-# In-memory rate-limit storage
-_requests = defaultdict(deque)
-_rate_lock = asyncio.Lock()
-
-# Limits
 MESSAGE_LIMIT = 10
 MESSAGE_WINDOW = 10
 
@@ -45,7 +39,6 @@ async def check_rate_limit(
     user_id: int,
     event_type: str = "message",
 ) -> bool:
-    now = time.monotonic()
 
     if event_type == "callback":
         limit = CALLBACK_LIMIT
@@ -54,24 +47,36 @@ async def check_rate_limit(
         limit = MESSAGE_LIMIT
         window = MESSAGE_WINDOW
 
-    key = f"{event_type}:{user_id}"
+    redis = get_redis()
 
-    async with _rate_lock:
-        requests = _requests[key]
+    key = f"shion:ratelimit:{event_type}:{user_id}"
 
-        while requests and now - requests[0] > window:
-            requests.popleft()
+    script = """
+    local current = redis.call('INCR', KEYS[1])
 
-        if len(requests) >= limit:
-            audit_event(
-                "rate_limit_exceeded",
-                user_id,
-                event_type,
-            )
-            return False
+    if current == 1 then
+        redis.call('EXPIRE', KEYS[1], ARGV[1])
+    end
 
-        requests.append(now)
-        return True
+    return current
+    """
+
+    count = await redis.eval(
+        script,
+        1,
+        key,
+        window,
+    )
+
+    if count > limit:
+        audit_event(
+            "rate_limit_exceeded",
+            user_id,
+            event_type,
+        )
+        return False
+
+    return True
 
 
 class SecurityMiddleware(BaseMiddleware):
@@ -87,20 +92,52 @@ class SecurityMiddleware(BaseMiddleware):
         if user is None:
             return await handler(event, data)
 
-        if isinstance(event, CallbackQuery):
-            event_type = "callback"
-        else:
-            event_type = "message"
-
-        allowed = await check_rate_limit(
-            user.id,
-            event_type,
+        event_type = (
+            "callback"
+            if isinstance(event, CallbackQuery)
+            else "message"
         )
+
+        try:
+            allowed = await check_rate_limit(
+                user.id,
+                event_type,
+            )
+
+        except RedisError:
+            logger.exception("Rate limiter Redis error")
+
+            # Fail closed: do not process requests if
+            # distributed rate limiting is unavailable.
+            if isinstance(event, Message):
+                await event.answer(
+                    "Service temporarily unavailable."
+                )
+            elif isinstance(event, CallbackQuery):
+                await event.answer(
+                    "Service temporarily unavailable.",
+                    show_alert=True,
+                )
+            return
+
+        except RuntimeError:
+            logger.exception("Redis is not initialized")
+
+            if isinstance(event, Message):
+                await event.answer(
+                    "Service temporarily unavailable."
+                )
+            elif isinstance(event, CallbackQuery):
+                await event.answer(
+                    "Service temporarily unavailable.",
+                    show_alert=True,
+                )
+            return
 
         if not allowed:
             if isinstance(event, Message):
                 await event.answer(
-                    "Too many requests. Please wait a moment."
+                    "Too many requests. Please wait."
                 )
 
             elif isinstance(event, CallbackQuery):
@@ -149,4 +186,6 @@ def install_security(router):
         SecurityMiddleware()
     )
 
-    logger.info("SHION CORE security middleware installed")
+    logger.info(
+        "SHION CORE distributed security middleware installed"
+    )
