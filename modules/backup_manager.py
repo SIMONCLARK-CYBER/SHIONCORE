@@ -1,117 +1,169 @@
-import json
+
+import asyncio
 import logging
 import os
-from datetime import datetime, timezone
+import tempfile
 from pathlib import Path
+from datetime import datetime, timezone
 
 from aiogram import Router
 from aiogram.filters import Command
-from aiogram.types import Message
-
-from sqlalchemy import text
+from aiogram.types import Message, FSInputFile
+from sqlalchemy.engine import make_url
 
 from app.config import settings
-from database.database import SessionLocal
+
 
 router = Router(name="backup_manager")
 logger = logging.getLogger("SHION_CORE.backup")
 
-BACKUP_DIR = Path(settings.STORAGE_PATH) / "backups"
-MAX_BACKUPS = 10
+BACKUP_TIMEOUT = 180
+MAX_BACKUP_SIZE = 100 * 1024 * 1024
 
 
-def is_admin(user_id: int) -> bool:
-    return user_id in settings.admins
+def is_admin(message: Message) -> bool:
+    return bool(
+        message.from_user
+        and message.from_user.id in settings.admins
+    )
+
+
+def get_database_config():
+    url = make_url(settings.DATABASE_URL)
+
+    if not url.drivername.startswith("postgresql"):
+        raise ValueError("Only PostgreSQL is supported")
+
+    if not url.database:
+        raise ValueError("Database name is missing")
+
+    env = os.environ.copy()
+
+    if url.password:
+        env["PGPASSWORD"] = url.password
+
+    return {
+        "host": url.host or "localhost",
+        "port": str(url.port or 5432),
+        "user": url.username or "",
+        "database": url.database,
+        "env": env,
+    }
+
+
+async def create_database_backup():
+    config = get_database_config()
+
+    backup_dir = Path(settings.STORAGE_PATH) / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now(timezone.utc).strftime(
+        "%Y%m%d_%H%M%S"
+    )
+
+    backup_path = backup_dir / f"shion_backup_{timestamp}.dump"
+
+    command = [
+        "pg_dump",
+        "--format=custom",
+        "--no-owner",
+        "--no-acl",
+        "--host", config["host"],
+        "--port", config["port"],
+        "--username", config["user"],
+        "--dbname", config["database"],
+        "--file", str(backup_path),
+    ]
+
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            env=config["env"],
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(),
+            timeout=BACKUP_TIMEOUT,
+        )
+
+        if process.returncode != 0:
+            error = stderr.decode(
+                "utf-8", errors="replace"
+            )[-1500:]
+
+            raise RuntimeError(
+                error or "pg_dump failed"
+            )
+
+        if not backup_path.exists():
+            raise RuntimeError("Backup file was not created")
+
+        size = backup_path.stat().st_size
+
+        if size <= 0:
+            raise RuntimeError("Backup file is empty")
+
+        if size > MAX_BACKUP_SIZE:
+            raise RuntimeError(
+                "Backup exceeds the configured upload limit"
+            )
+
+        return backup_path
+
+    except asyncio.TimeoutError:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+        backup_path.unlink(missing_ok=True)
+        raise RuntimeError("Database backup timed out")
+
+    except Exception:
+        backup_path.unlink(missing_ok=True)
+        raise
 
 
 @router.message(Command("backup"))
-async def create_backup(message: Message):
-    if not message.from_user or not is_admin(message.from_user.id):
+async def backup_handler(message: Message):
+    if not is_admin(message):
         return
 
+    status = await message.answer(
+        "Creating PostgreSQL backup..."
+    )
+
+    backup_path = None
+
     try:
-        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        backup_path = await create_database_backup()
 
-        async with SessionLocal() as session:
-            result = await session.execute(text("""
-                SELECT user_id, username, first_name,
-                       is_blocked, created_at, updated_at
-                FROM shion_managed_users
-                ORDER BY user_id
-            """))
-
-            users = [
-                {
-                    "user_id": row.user_id,
-                    "username": row.username,
-                    "first_name": row.first_name,
-                    "is_blocked": row.is_blocked,
-                    "created_at": row.created_at.isoformat(),
-                    "updated_at": row.updated_at.isoformat(),
-                }
-                for row in result
-            ]
-
-        backup = {
-            "backup_version": 1,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "data": {
-                "users": users,
-            },
-        }
-
-        filename = (
-            "shion_backup_"
-            + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-            + ".json"
+        document = FSInputFile(
+            backup_path,
+            filename=backup_path.name,
         )
-
-        path = BACKUP_DIR / filename
-
-        path.write_text(
-            json.dumps(backup, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-
-        files = sorted(
-            BACKUP_DIR.glob("shion_backup_*.json"),
-            key=lambda item: item.stat().st_mtime,
-            reverse=True,
-        )
-
-        for old_file in files[MAX_BACKUPS:]:
-            old_file.unlink(missing_ok=True)
 
         await message.answer_document(
-            document=path,
-            caption=f"SHION CORE BACKUP\nUsers: {len(users)}",
+            document=document,
+            caption=(
+                "SHION CORE PostgreSQL Backup\n"
+                f"Size: {backup_path.stat().st_size:,} bytes\n"
+                "Format: PostgreSQL custom dump"
+            ),
+        )
+
+        await status.edit_text(
+            "Database backup completed successfully."
         )
 
     except Exception:
-        logger.exception("Backup creation failed")
-        await message.answer("Backup failed. Check Railway logs.")
+        logger.exception("Database backup failed")
 
+        await status.edit_text(
+            "Backup failed. Check the server logs."
+        )
 
-@router.message(Command("backup_list"))
-async def backup_list(message: Message):
-    if not message.from_user or not is_admin(message.from_user.id):
-        return
-
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-
-    files = sorted(
-        BACKUP_DIR.glob("shion_backup_*.json"),
-        key=lambda item: item.stat().st_mtime,
-        reverse=True,
-    )
-
-    if not files:
-        await message.answer("No backups found.")
-        return
-
-    report = "SHION CORE BACKUPS\n\n"
-
-    for file in files[:10]:
-        report += f"{file.name} | {file.stat().st_size} bytes\n"
-
-    await message.answer(report[:4000])
+    finally:
+        if backup_path:
+            backup_path.unlink(missing_ok=True)
