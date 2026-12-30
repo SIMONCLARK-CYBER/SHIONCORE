@@ -15,6 +15,7 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message, FSInputFile
 
+from app.config import settings
 from core.music_guard import acquire_download, download_slot
 from core.music_metadata import normalize_metadata, metadata_caption
 from modules.music_history import record_download, get_download_history
@@ -22,20 +23,6 @@ from modules.music_history import record_download, get_download_history
 
 router = Router(name="music_downloader")
 logger = logging.getLogger("SHION_CORE.music_downloader")
-
-MAX_FILE_SIZE = 40 * 1024 * 1024
-DOWNLOAD_TIMEOUT = 90
-
-AUDIO_EXTENSIONS = {
-    ".mp3", ".m4a", ".wav", ".flac",
-    ".ogg", ".opus", ".aac", ".wma",
-}
-
-AUDIO_MIME_TYPES = {
-    "audio/mpeg", "audio/mp4", "audio/aac",
-    "audio/wav", "audio/x-wav", "audio/flac",
-    "audio/ogg", "audio/opus", "audio/x-ms-wma",
-}
 
 
 def validate_url(url: str) -> str:
@@ -69,7 +56,11 @@ def download_file(url: str, destination: str) -> str:
         headers={"User-Agent": "SHION-CORE/1.0"},
     )
 
-    with urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
+    with urlopen(
+        request,
+        timeout=settings.MUSIC_DOWNLOAD_TIMEOUT,
+    ) as response:
+
         final_url = response.geturl()
 
         if urlparse(final_url).hostname != urlparse(url).hostname:
@@ -79,12 +70,26 @@ def download_file(url: str, destination: str) -> str:
             response.headers.get_content_type() or ""
         ).lower()
 
-        filename = Path(urlparse(final_url).path).name or "audio"
+        filename = Path(
+            urlparse(final_url).path
+        ).name or "audio"
+
         extension = Path(filename).suffix.lower()
 
+        allowed_extensions = {
+            ".mp3", ".m4a", ".wav", ".flac",
+            ".ogg", ".opus", ".aac", ".wma",
+        }
+
+        allowed_mimes = {
+            "audio/mpeg", "audio/mp4", "audio/aac",
+            "audio/wav", "audio/x-wav", "audio/flac",
+            "audio/ogg", "audio/opus", "audio/x-ms-wma",
+        }
+
         if (
-            content_type not in AUDIO_MIME_TYPES
-            and extension not in AUDIO_EXTENSIONS
+            content_type not in allowed_mimes
+            and extension not in allowed_extensions
         ):
             raise ValueError("Unsupported audio file.")
 
@@ -99,8 +104,8 @@ def download_file(url: str, destination: str) -> str:
 
                 total += len(chunk)
 
-                if total > MAX_FILE_SIZE:
-                    raise ValueError("File exceeds 40 MB.")
+                if total > settings.MUSIC_MAX_FILE_SIZE:
+                    raise ValueError("File size limit exceeded.")
 
                 output.write(chunk)
 
@@ -116,14 +121,17 @@ async def download_command(message: Message):
 
     if len(parts) != 2:
         await message.answer(
-            "Usage:\n/download https://example.com/audio.mp3"
+            "Usage:\n"
+            "/download https://example.com/audio.mp3"
         )
         return
 
     user_id = message.from_user.id
 
     if not await acquire_download(user_id):
-        await message.answer("Download limit reached. Try again later.")
+        await message.answer(
+            "Download limit reached. Try again later."
+        )
         return
 
     status = await message.answer("Preparing download...")
@@ -135,10 +143,11 @@ async def download_command(message: Message):
         with tempfile.NamedTemporaryFile(
             suffix=".audio",
             delete=False,
+            dir=settings.STORAGE_PATH,
         ) as temp:
             temp_path = temp.name
 
-        async with await download_slot():
+        async with download_slot():
             filename = await asyncio.to_thread(
                 download_file,
                 url,
@@ -154,7 +163,10 @@ async def download_command(message: Message):
             await status.edit_text("Uploading audio...")
 
             await message.answer_audio(
-                audio=FSInputFile(temp_path, filename=filename),
+                audio=FSInputFile(
+                    temp_path,
+                    filename=filename,
+                ),
                 caption=metadata_caption(metadata),
             )
 
