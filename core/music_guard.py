@@ -3,12 +3,13 @@ import asyncio
 import time
 from collections import defaultdict, deque
 
+from app.config import settings
 
-MAX_CONCURRENT_DOWNLOADS = 3
-USER_DOWNLOAD_LIMIT = 3
-DOWNLOAD_WINDOW = 60
 
-_download_semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+_download_semaphore = asyncio.Semaphore(
+    settings.MUSIC_MAX_CONCURRENT
+)
+
 _user_requests = defaultdict(deque)
 _user_locks = defaultdict(asyncio.Lock)
 
@@ -18,20 +19,28 @@ async def acquire_download(user_id: int) -> bool:
         now = time.monotonic()
         requests = _user_requests[user_id]
 
-        while requests and now - requests[0] > DOWNLOAD_WINDOW:
+        while (
+            requests
+            and now - requests[0] > settings.MUSIC_DOWNLOAD_WINDOW
+        ):
             requests.popleft()
 
-        if len(requests) >= USER_DOWNLOAD_LIMIT:
+        if len(requests) >= settings.MUSIC_USER_LIMIT:
             return False
 
         requests.append(now)
         return True
 
 
-async def download_slot():
+def download_slot():
     return _download_semaphore
 
 
-def clear_user_download_history(user_id: int) -> None:
-    _user_requests.pop(user_id, None)
-    _user_locks.pop(user_id, None)
+def get_download_limits() -> dict:
+    return {
+        "max_concurrent": settings.MUSIC_MAX_CONCURRENT,
+        "user_limit": settings.MUSIC_USER_LIMIT,
+        "window": settings.MUSIC_DOWNLOAD_WINDOW,
+        "max_file_size": settings.MUSIC_MAX_FILE_SIZE,
+        "timeout": settings.MUSIC_DOWNLOAD_TIMEOUT,
+    }
