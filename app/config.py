@@ -1,3 +1,4 @@
+
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -19,6 +20,36 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     STORAGE_PATH: str = "storage"
 
+    MUSIC_MAX_FILE_SIZE: int = Field(
+        default=40 * 1024 * 1024,
+        ge=1024 * 1024,
+        le=100 * 1024 * 1024,
+    )
+
+    MUSIC_MAX_CONCURRENT: int = Field(
+        default=3,
+        ge=1,
+        le=20,
+    )
+
+    MUSIC_USER_LIMIT: int = Field(
+        default=3,
+        ge=1,
+        le=20,
+    )
+
+    MUSIC_DOWNLOAD_TIMEOUT: int = Field(
+        default=90,
+        ge=10,
+        le=300,
+    )
+
+    MUSIC_DOWNLOAD_WINDOW: int = Field(
+        default=60,
+        ge=10,
+        le=3600,
+    )
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -35,14 +66,14 @@ class Settings(BaseSettings):
             return value.replace(
                 "postgres://",
                 "postgresql+asyncpg://",
-                1
+                1,
             )
 
         if value.startswith("postgresql://"):
             return value.replace(
                 "postgresql://",
                 "postgresql+asyncpg://",
-                1
+                1,
             )
 
         return value
