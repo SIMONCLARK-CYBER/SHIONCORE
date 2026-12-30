@@ -2,6 +2,7 @@
 from datetime import timezone
 
 from aiogram import Router
+from aiogram.filters import Command
 from aiogram.types import Message
 
 from core.security_core import (
@@ -13,13 +14,18 @@ from core.security_core import (
 router = Router(name="security_audit")
 
 
-@router.message(lambda message: message.text == "/security_audit")
+@router.message(Command("security_audit"))
 async def security_audit_handler(message: Message):
-
     if not await require_admin(message):
         return
 
-    records = await get_audit_logs(30)
+    try:
+        records = await get_audit_logs(30)
+    except Exception:
+        await message.answer(
+            "Could not retrieve security audit logs."
+        )
+        return
 
     if not records:
         await message.answer(
@@ -37,7 +43,7 @@ async def security_audit_handler(message: Message):
                 tzinfo=timezone.utc
             )
 
-        timestamp = timestamp.strftime(
+        timestamp_text = timestamp.strftime(
             "%Y-%m-%d %H:%M:%S UTC"
         )
 
@@ -51,11 +57,13 @@ async def security_audit_handler(message: Message):
         lines.append(
             f"\n<b>Event:</b> {record.event}\n"
             f"<b>User:</b> {record.user_id or 'System'}\n"
-            f"<b>Time:</b> {timestamp}\n"
+            f"<b>Time:</b> {timestamp_text}\n"
             f"<b>Details:</b> {details[:200]}"
         )
 
     output = "\n".join(lines)
 
     for start in range(0, len(output), 3900):
-        await message.answer(output[start:start + 3900])
+        await message.answer(
+            output[start:start + 3900]
+        )
