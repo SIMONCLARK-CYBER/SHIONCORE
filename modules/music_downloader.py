@@ -16,13 +16,8 @@ from aiogram.filters import Command
 from aiogram.types import Message, FSInputFile
 
 from core.music_guard import acquire_download, download_slot
-from core.music_metadata import (
-    TrackMetadata,
-    normalize_metadata,
-    build_filename,
-    metadata_caption,
-)
-from modules.music_history import record_download
+from core.music_metadata import normalize_metadata, metadata_caption
+from modules.music_history import record_download, get_download_history
 
 
 router = Router(name="music_downloader")
@@ -84,10 +79,7 @@ def download_file(url: str, destination: str) -> str:
             response.headers.get_content_type() or ""
         ).lower()
 
-        filename = Path(
-            urlparse(final_url).path
-        ).name or "audio"
-
+        filename = Path(urlparse(final_url).path).name or "audio"
         extension = Path(filename).suffix.lower()
 
         if (
@@ -124,18 +116,14 @@ async def download_command(message: Message):
 
     if len(parts) != 2:
         await message.answer(
-            "Usage:\n"
-            "/download https://example.com/audio.mp3\n\n"
-            "Only download audio you own or are authorized to use."
+            "Usage:\n/download https://example.com/audio.mp3"
         )
         return
 
     user_id = message.from_user.id
 
     if not await acquire_download(user_id):
-        await message.answer(
-            "Download limit reached. Try again later."
-        )
+        await message.answer("Download limit reached. Try again later.")
         return
 
     status = await message.answer("Preparing download...")
@@ -151,33 +139,22 @@ async def download_command(message: Message):
             temp_path = temp.name
 
         async with await download_slot():
-            original_filename = await asyncio.to_thread(
+            filename = await asyncio.to_thread(
                 download_file,
                 url,
                 temp_path,
             )
 
-            title = Path(original_filename).stem
-
             metadata = normalize_metadata({
-                "title": title,
+                "title": Path(filename).stem,
                 "artist": "Unknown Artist",
                 "source": "direct",
             })
 
-            output_filename = (
-                Path(original_filename).suffix
-                and f"{title}{Path(original_filename).suffix}"
-                or build_filename(metadata)
-            )
-
             await status.edit_text("Uploading audio...")
 
             await message.answer_audio(
-                audio=FSInputFile(
-                    temp_path,
-                    filename=output_filename,
-                ),
+                audio=FSInputFile(temp_path, filename=filename),
                 caption=metadata_caption(metadata),
             )
 
@@ -204,3 +181,37 @@ async def download_command(message: Message):
                 os.remove(temp_path)
             except OSError:
                 logger.warning("Temporary file cleanup failed.")
+
+
+@router.message(Command("music_history"))
+async def music_history_command(message: Message):
+    try:
+        records = await get_download_history(
+            message.from_user.id,
+            limit=15,
+        )
+
+        if not records:
+            await message.answer("Your download history is empty.")
+            return
+
+        lines = ["🎵 SHION CORE — DOWNLOAD HISTORY"]
+
+        for index, item in enumerate(records, start=1):
+            date = (
+                item.created_at.strftime("%Y-%m-%d %H:%M")
+                if item.created_at
+                else "Unknown date"
+            )
+
+            lines.append(
+                f"\n{index}. {item.title}\n"
+                f"Artist: {item.artist}\n"
+                f"Date: {date}"
+            )
+
+        await message.answer("\n".join(lines))
+
+    except Exception:
+        logger.exception("Music history retrieval failed")
+        await message.answer("Could not load download history.")
