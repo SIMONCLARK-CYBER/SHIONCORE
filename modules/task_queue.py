@@ -1,21 +1,24 @@
 
 import asyncio
+import json
 import logging
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
 from sqlalchemy import text
 
-from database.database import SessionLocal
+from app.config import settings
 from app.bot import bot
+from database.database import SessionLocal
 
 
 router = Router(name="task_queue")
 logger = logging.getLogger("SHION_CORE.task_queue")
 
 WORKER_POLL_INTERVAL = 2
+WORKER_RETRY_DELAY = 10
 MAX_ATTEMPTS = 3
 
 worker_task: asyncio.Task | None = None
@@ -24,6 +27,13 @@ worker_running = False
 
 def utc_now():
     return datetime.now(timezone.utc)
+
+
+def is_admin(message: Message) -> bool:
+    return bool(
+        message.from_user
+        and message.from_user.id in settings.admins
+    )
 
 
 async def ensure_tables():
@@ -123,7 +133,7 @@ async def add_task(title: str, task_type="manual", payload=None):
             {
                 "title": title,
                 "task_type": task_type,
-                "payload": __import__("json").dumps(payload or {}),
+                "payload": json.dumps(payload or {}),
             },
         )
 
@@ -145,8 +155,7 @@ async def claim_task():
     async with SessionLocal() as session:
         result = await session.execute(text("""
             UPDATE shion_tasks
-            SET
-                status = 'running',
+            SET status = 'running',
                 attempts = attempts + 1,
                 updated_at = NOW()
             WHERE id = (
@@ -199,6 +208,7 @@ async def complete_task(task_id: int):
         )
 
         row = result.first()
+
         if row:
             await record_history(
                 session,
@@ -225,10 +235,12 @@ async def fail_task(task_id: int, error: str):
         )
 
         row = result.first()
+
         if not row:
             return
 
         attempts, max_attempts = row
+        error = str(error)[:2000]
 
         if attempts < max_attempts:
             delay = min(300, 2 ** attempts * 5)
@@ -237,7 +249,9 @@ async def fail_task(task_id: int, error: str):
                 text("""
                     UPDATE shion_tasks
                     SET status = 'pending',
-                        available_at = NOW() + (:delay * INTERVAL '1 second'),
+                        available_at = NOW() + (
+                            :delay * INTERVAL '1 second'
+                        ),
                         updated_at = NOW(),
                         last_error = :error
                     WHERE id = :task_id
@@ -245,12 +259,13 @@ async def fail_task(task_id: int, error: str):
                 {
                     "task_id": task_id,
                     "delay": delay,
-                    "error": str(error)[:2000],
+                    "error": error,
                 },
             )
 
             event = "retry_scheduled"
             status = "pending"
+
         else:
             await session.execute(
                 text("""
@@ -262,7 +277,7 @@ async def fail_task(task_id: int, error: str):
                 """),
                 {
                     "task_id": task_id,
-                    "error": str(error)[:2000],
+                    "error": error,
                 },
             )
 
@@ -275,7 +290,7 @@ async def fail_task(task_id: int, error: str):
             event,
             status,
             attempts,
-            str(error)[:2000],
+            error,
         )
 
         await session.commit()
@@ -311,11 +326,14 @@ async def recover_stale_tasks():
 
 async def execute_task(task):
     payload = task.get("payload") or {}
+
     chat_id = payload.get("chat_id")
     message_text = payload.get("message")
 
     if not chat_id or not message_text:
-        raise ValueError("Task payload requires chat_id and message")
+        raise ValueError(
+            "Task payload requires chat_id and message"
+        )
 
     await bot.send_message(
         chat_id=int(chat_id),
@@ -325,38 +343,53 @@ async def execute_task(task):
 
 async def worker_loop():
     global worker_running
-    worker_running = True
 
-    await ensure_tables()
-    await recover_stale_tasks()
-
-    logger.info("Task worker started")
+    initialized = False
 
     try:
         while True:
-            task = await claim_task()
-
-            if not task:
-                await asyncio.sleep(WORKER_POLL_INTERVAL)
-                continue
-
             try:
-                await execute_task(task)
-                await complete_task(task["id"])
+                if not initialized:
+                    await ensure_tables()
+                    await recover_stale_tasks()
+                    initialized = True
+                    worker_running = True
+                    logger.info("Task worker initialized")
+
+                task = await claim_task()
+
+                if not task:
+                    await asyncio.sleep(WORKER_POLL_INTERVAL)
+                    continue
+
+                try:
+                    await execute_task(task)
+                    await complete_task(task["id"])
+
+                except asyncio.CancelledError:
+                    raise
+
+                except Exception as exc:
+                    logger.exception(
+                        "Task %s execution failed",
+                        task["id"],
+                    )
+                    await fail_task(task["id"], str(exc))
 
             except asyncio.CancelledError:
                 raise
 
-            except Exception as exc:
-                logger.exception("Task %s failed", task["id"])
-                await fail_task(task["id"], str(exc))
+            except Exception:
+                logger.exception("Task worker loop error")
 
-    except asyncio.CancelledError:
-        logger.info("Task worker stopping")
-        raise
+                if not initialized:
+                    worker_running = False
+
+                await asyncio.sleep(WORKER_RETRY_DELAY)
 
     finally:
         worker_running = False
+        logger.info("Task worker stopped")
 
 
 async def start_task_worker():
@@ -384,6 +417,9 @@ async def stop_task_worker():
 
 @router.message(Command("task_add"))
 async def task_add_handler(message: Message):
+    if not is_admin(message):
+        return
+
     title = message.text.partition(" ")[2].strip()
 
     if not title:
@@ -399,6 +435,9 @@ async def task_add_handler(message: Message):
 
 @router.message(Command("task_add_message"))
 async def task_add_message_handler(message: Message):
+    if not is_admin(message):
+        return
+
     content = message.text.partition(" ")[2].strip()
 
     if not content:
@@ -423,6 +462,9 @@ async def task_add_message_handler(message: Message):
 
 @router.message(Command("task_list"))
 async def task_list_handler(message: Message):
+    if not is_admin(message):
+        return
+
     async with SessionLocal() as session:
         result = await session.execute(text("""
             SELECT id, title, status, priority, attempts
@@ -451,6 +493,9 @@ async def task_list_handler(message: Message):
 
 @router.message(Command("task_priority"))
 async def task_priority_handler(message: Message):
+    if not is_admin(message):
+        return
+
     parts = message.text.split()
 
     if len(parts) != 3:
@@ -474,7 +519,8 @@ async def task_priority_handler(message: Message):
         result = await session.execute(
             text("""
                 UPDATE shion_tasks
-                SET priority = :priority, updated_at = NOW()
+                SET priority = :priority,
+                    updated_at = NOW()
                 WHERE id = :task_id
                 RETURNING attempts, status
             """),
@@ -503,6 +549,9 @@ async def task_priority_handler(message: Message):
 
 @router.message(Command("task_done"))
 async def task_done_handler(message: Message):
+    if not is_admin(message):
+        return
+
     parts = message.text.split()
 
     if len(parts) != 2 or not parts[1].isdigit():
@@ -546,6 +595,9 @@ async def task_done_handler(message: Message):
 
 @router.message(Command("task_retry"))
 async def task_retry_handler(message: Message):
+    if not is_admin(message):
+        return
+
     parts = message.text.split()
 
     if len(parts) != 2 or not parts[1].isdigit():
@@ -562,7 +614,8 @@ async def task_retry_handler(message: Message):
                     attempts = 0,
                     available_at = NOW(),
                     updated_at = NOW(),
-                    last_error = NULL
+                    last_error = NULL,
+                    completed_at = NULL
                 WHERE id = :task_id
                 RETURNING attempts
             """),
@@ -591,6 +644,9 @@ async def task_retry_handler(message: Message):
 
 @router.message(Command("task_delete"))
 async def task_delete_handler(message: Message):
+    if not is_admin(message):
+        return
+
     parts = message.text.split()
 
     if len(parts) != 2 or not parts[1].isdigit():
@@ -605,6 +661,7 @@ async def task_delete_handler(message: Message):
                 SELECT status, attempts
                 FROM shion_tasks
                 WHERE id = :task_id
+                FOR UPDATE
             """),
             {"task_id": task_id},
         )
@@ -622,7 +679,10 @@ async def task_delete_handler(message: Message):
             )
 
             await session.execute(
-                text("DELETE FROM shion_tasks WHERE id = :task_id"),
+                text("""
+                    DELETE FROM shion_tasks
+                    WHERE id = :task_id
+                """),
                 {"task_id": task_id},
             )
 
@@ -636,6 +696,9 @@ async def task_delete_handler(message: Message):
 
 @router.message(Command("task_stats"))
 async def task_stats_handler(message: Message):
+    if not is_admin(message):
+        return
+
     async with SessionLocal() as session:
         result = await session.execute(text("""
             SELECT
@@ -661,12 +724,18 @@ async def task_stats_handler(message: Message):
 
 @router.message(Command("task_worker_status"))
 async def task_worker_status_handler(message: Message):
+    if not is_admin(message):
+        return
+
     status = "RUNNING" if worker_running else "STOPPED"
     await message.answer(f"Task Worker: {status}")
 
 
 @router.message(Command("task_history"))
 async def task_history_handler(message: Message):
+    if not is_admin(message):
+        return
+
     parts = message.text.split()
 
     if len(parts) > 2:
@@ -681,6 +750,7 @@ async def task_history_handler(message: Message):
         if not parts[1].isdigit():
             await message.answer("Invalid task ID.")
             return
+
         task_id = int(parts[1])
 
     async with SessionLocal() as session:
