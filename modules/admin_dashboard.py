@@ -115,6 +115,7 @@ def status_line(name: str, result: tuple[bool, str]) -> str:
     online, detail = result
     icon = "🟢" if online else "🔴"
     state = "ONLINE" if online else "OFFLINE"
+
     return f"{icon} <b>{name}:</b> {state} — <code>{detail}</code>"
 
 
@@ -124,7 +125,7 @@ async def admin_overview(message: Message):
         return
 
     status_message = await message.answer(
-        "⏳ <b>SHION CORE</b>\nدر حال بررسی سرویس‌ها..."
+        "⏳ <b>SHION CORE</b>\nChecking services..."
     )
 
     database_result, redis_result, telegram_result = await asyncio.gather(
@@ -145,7 +146,7 @@ async def admin_overview(message: Message):
     report = (
         "🛡 <b>SHION CORE — ADMIN OVERVIEW</b>\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
-        "<b> SERVICE STATUS</b>\n"
+        "<b>SERVICE STATUS</b>\n"
         f"{status_line('PostgreSQL', database_result)}\n"
         f"{status_line('Redis', redis_result)}\n"
         f"{status_line('Telegram API', telegram_result)}\n\n"
@@ -161,10 +162,14 @@ async def admin_overview(message: Message):
     )
 
     if RECENT_ERRORS:
-        report += "\n<b>LAST ERROR</b>\n"
-        report += (
-            f"<code>{RECENT_ERRORS[-1][:700]}</code>\n"
+        last_error = (
+            RECENT_ERRORS[-1]
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
         )
+        report += "\n<b>LAST ERROR</b>\n"
+        report += f"<code>{last_error[:700]}</code>\n"
 
     report += "\n━━━━━━━━━━━━━━━━━━"
 
@@ -182,7 +187,7 @@ async def admin_errors(message: Message):
     if not RECENT_ERRORS:
         await message.answer(
             "🟢 <b>ERROR MONITOR</b>\n\n"
-            "هیچ خطای ثبت‌شده‌ای در حافظه فعلی وجود ندارد.",
+            "No errors have been captured in the current runtime.",
             parse_mode="HTML",
         )
         return
@@ -190,11 +195,19 @@ async def admin_errors(message: Message):
     lines = list(RECENT_ERRORS)[-10:]
 
     report = "⚠️ <b>RECENT ERRORS</b>\n\n"
+
     for index, error in enumerate(lines, start=1):
-        safe_error = error.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        safe_error = (
+            error.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
         report += f"{index}. <code>{safe_error[:500]}</code>\n\n"
 
-    await message.answer(report, parse_mode="HTML")
+    await message.answer(
+        report,
+        parse_mode="HTML",
+    )
 
 
 @router.message(Command("admin_errors_clear"))
@@ -205,5 +218,5 @@ async def admin_errors_clear(message: Message):
     RECENT_ERRORS.clear()
 
     await message.answer(
-        "🧹 خطاهای ذخیره‌شده در حافظه پاک شدند."
+        "🧹 Captured errors have been cleared."
     )
