@@ -3,6 +3,8 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
 from app.config import settings
+from core.security_core import install_security
+from modules.user_manager import access_middleware
 
 bot = Bot(
     token=settings.BOT_TOKEN,
@@ -10,3 +12,8 @@ bot = Bot(
 )
 
 dp = Dispatcher()
+
+# روی Dispatcher نصب می‌شود تا همه‌ی پیام‌ها و دکمه‌ها را پوشش دهد
+install_security(dp)
+dp.message.outer_middleware(access_middleware)
+dp.callback_query.outer_middleware(access_middleware)
