@@ -1,6 +1,5 @@
 from aiogram import Router
 
-from core.security_core import install_security
 from core.workflow_commands import register_workflow_commands
 
 from modules.workflow_scheduling import router as workflow_scheduling_router
@@ -18,7 +17,6 @@ from modules.runtime_monitor import router as runtime_monitor_router
 from modules.error_monitor import router as error_monitor_router
 from modules.security_manager import router as security_manager_router
 from modules.user_manager import router as user_manager_router
-from modules.user_manager import access_middleware
 from modules.backup_manager import router as backup_manager_router
 from modules.analytics import router as analytics_router
 from modules.notification_center import router as notification_center_router
@@ -36,10 +34,6 @@ from modules.music_downloader import router as music_downloader_router
 
 
 router = Router(name="shion_core")
-
-install_security(router)
-router.message.outer_middleware(access_middleware)
-router.callback_query.outer_middleware(access_middleware)
 
 router.include_router(music_downloader_router)
 router.include_router(workflow_scheduling_router)
