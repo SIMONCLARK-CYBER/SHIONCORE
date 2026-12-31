@@ -229,3 +229,45 @@ class LabRecord(Base):
         DateTime(timezone=True),
         default=utc_now,
     )
+
+
+class MusicDownload(Base):
+    __tablename__ = "music_downloads"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        index=True,
+        nullable=False,
+    )
+
+    title: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
+    )
+
+    artist: Mapped[str] = mapped_column(
+        String(150),
+        default="Unknown Artist",
+        nullable=False,
+    )
+
+    source: Mapped[str] = mapped_column(
+        String(50),
+        default="direct",
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )
+
+
+Index(
+    "ix_music_downloads_user_created",
+    MusicDownload.user_id,
+    MusicDownload.created_at,
+)
