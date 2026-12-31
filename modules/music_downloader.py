@@ -1,4 +1,3 @@
-
 import asyncio
 import ipaddress
 import logging
@@ -47,6 +46,8 @@ CHUNK_SIZE = 65536
 
 
 def validate_url(url: str) -> str:
+    from yarl import URL
+
     url = url.strip()
     parsed = urlparse(url)
 
@@ -61,6 +62,17 @@ def validate_url(url: str) -> str:
 
     if parsed.port and not 1 <= parsed.port <= 65535:
         raise ValueError("Invalid port.")
+
+    # aiohttp برای IP مستقیم resolver را صدا نمی‌زند، پس همین‌جا بررسی می‌شود
+    try:
+        ip = ipaddress.ip_address(URL(url).raw_host or "")
+    except ValueError:
+        return url  # نام دامنه است و PublicOnlyResolver آن را بررسی می‌کند
+
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+
+    if not ip.is_global or ip.is_multicast:
+        raise ValueError("Non-public destination rejected.")
 
     return url
 
