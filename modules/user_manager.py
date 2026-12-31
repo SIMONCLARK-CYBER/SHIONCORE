@@ -2,7 +2,7 @@ import logging
 
 from aiogram import Router, BaseMiddleware
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import Message, CallbackQuery
 
 from sqlalchemy import text
 
@@ -30,11 +30,18 @@ def is_admin(user_id: int) -> bool:
     return user_id in settings.admins
 
 
-async def register_user(user):
+async def init_user_table():
     async with SessionLocal() as session:
         await session.execute(text(CREATE_TABLE))
+        await session.commit()
 
-        await session.execute(
+
+router.startup.register(init_user_table)
+
+
+async def register_user(user) -> bool:
+    async with SessionLocal() as session:
+        result = await session.execute(
             text("""
                 INSERT INTO shion_managed_users
                 (user_id, username, first_name)
@@ -44,31 +51,20 @@ async def register_user(user):
                     username = EXCLUDED.username,
                     first_name = EXCLUDED.first_name,
                     updated_at = NOW()
+                RETURNING is_blocked
             """),
             {
                 "uid": user.id,
                 "username": user.username,
                 "first_name": user.first_name,
-            }
+            },
         )
-
-        result = await session.execute(
-            text("""
-                SELECT is_blocked
-                FROM shion_managed_users
-                WHERE user_id = :uid
-            """),
-            {"uid": user.id}
-        )
-
-        blocked = result.scalar_one_or_none()
-
+        blocked = result.scalar_one()
         await session.commit()
         return bool(blocked)
 
 
 class UserAccessMiddleware(BaseMiddleware):
-
     async def __call__(self, handler, event, data):
         user = getattr(event, "from_user", None)
 
@@ -77,39 +73,61 @@ class UserAccessMiddleware(BaseMiddleware):
 
         try:
             blocked = await register_user(user)
-
-            if blocked and not is_admin(user.id):
-                if isinstance(event, Message):
-                    await event.answer(
-                        "دسترسی شما به ربات مسدود شده است."
-                    )
-                elif hasattr(event, "answer"):
-                    await event.answer(
-                        "دسترسی شما مسدود شده است.",
-                        show_alert=True
-                    )
-                return
-
         except Exception:
             logger.exception("User manager database error")
+            blocked = False
+
+        if blocked and not is_admin(user.id):
+            if isinstance(event, Message):
+                await event.answer("دسترسی شما به ربات مسدود شده است.")
+            elif isinstance(event, CallbackQuery):
+                await event.answer(
+                    "دسترسی شما مسدود شده است.",
+                    show_alert=True,
+                )
+            return
 
         return await handler(event, data)
 
 
+# این middleware در core/router.py نصب می‌شود
 access_middleware = UserAccessMiddleware()
 
-router.message.outer_middleware(access_middleware)
-router.callback_query.outer_middleware(access_middleware)
+
+def is_admin_message(message: Message) -> bool:
+    return bool(message.from_user and is_admin(message.from_user.id))
+
+
+def parse_user_id(message: Message) -> int | None:
+    parts = (message.text or "").split()
+
+    if len(parts) != 2 or not parts[1].isdecimal():
+        return None
+
+    uid = int(parts[1])
+    return uid if uid < 2**63 else None
+
+
+async def set_blocked(uid: int, blocked: bool) -> bool:
+    async with SessionLocal() as session:
+        result = await session.execute(
+            text("""
+                UPDATE shion_managed_users
+                SET is_blocked = :blocked, updated_at = NOW()
+                WHERE user_id = :uid
+            """),
+            {"uid": uid, "blocked": blocked},
+        )
+        await session.commit()
+        return bool(result.rowcount)
 
 
 @router.message(Command("users"))
 async def users_command(message: Message):
-    if not message.from_user or not is_admin(message.from_user.id):
+    if not is_admin_message(message):
         return
 
     async with SessionLocal() as session:
-        await session.execute(text(CREATE_TABLE))
-
         result = await session.execute(text("""
             SELECT
                 COUNT(*) AS total,
@@ -117,9 +135,7 @@ async def users_command(message: Message):
                 COUNT(*) FILTER (WHERE is_blocked = FALSE) AS active
             FROM shion_managed_users
         """))
-
         stats = result.mappings().one()
-        await session.commit()
 
     await message.answer(
         "SHION CORE USER MANAGER\n\n"
@@ -131,12 +147,12 @@ async def users_command(message: Message):
 
 @router.message(Command("user_lookup"))
 async def user_lookup(message: Message):
-    if not message.from_user or not is_admin(message.from_user.id):
+    if not is_admin_message(message):
         return
 
-    parts = (message.text or "").split()
+    uid = parse_user_id(message)
 
-    if len(parts) != 2 or not parts[1].isdigit():
+    if uid is None:
         await message.answer("Usage: /user_lookup USER_ID")
         return
 
@@ -148,9 +164,8 @@ async def user_lookup(message: Message):
                 FROM shion_managed_users
                 WHERE user_id = :uid
             """),
-            {"uid": int(parts[1])}
+            {"uid": uid},
         )
-
         user = result.mappings().first()
 
     if not user:
@@ -163,66 +178,46 @@ async def user_lookup(message: Message):
         f"Username: @{user['username'] or 'None'}\n"
         f"Name: {user['first_name'] or 'Unknown'}\n"
         f"Blocked: {'YES' if user['is_blocked'] else 'NO'}\n"
-        f"Registered: {user['created_at']}"
+        f"Registered: {user['created_at']}",
+        parse_mode=None,
     )
 
 
 @router.message(Command("user_block"))
 async def user_block(message: Message):
-    if not message.from_user or not is_admin(message.from_user.id):
+    if not is_admin_message(message):
         return
 
-    parts = (message.text or "").split()
+    uid = parse_user_id(message)
 
-    if len(parts) != 2 or not parts[1].isdigit():
+    if uid is None:
         await message.answer("Usage: /user_block USER_ID")
         return
-
-    uid = int(parts[1])
 
     if is_admin(uid):
         await message.answer("Admin accounts cannot be blocked.")
         return
 
-    async with SessionLocal() as session:
-        result = await session.execute(
-            text("""
-                UPDATE shion_managed_users
-                SET is_blocked = TRUE, updated_at = NOW()
-                WHERE user_id = :uid
-            """),
-            {"uid": uid}
-        )
-        await session.commit()
-
     await message.answer(
-        "User blocked." if result.rowcount else
-        "User not found. They must interact with the bot first."
+        "User blocked."
+        if await set_blocked(uid, True)
+        else "User not found. They must interact with the bot first."
     )
 
 
 @router.message(Command("user_unblock"))
 async def user_unblock(message: Message):
-    if not message.from_user or not is_admin(message.from_user.id):
+    if not is_admin_message(message):
         return
 
-    parts = (message.text or "").split()
+    uid = parse_user_id(message)
 
-    if len(parts) != 2 or not parts[1].isdigit():
+    if uid is None:
         await message.answer("Usage: /user_unblock USER_ID")
         return
 
-    async with SessionLocal() as session:
-        result = await session.execute(
-            text("""
-                UPDATE shion_managed_users
-                SET is_blocked = FALSE, updated_at = NOW()
-                WHERE user_id = :uid
-            """),
-            {"uid": int(parts[1])}
-        )
-        await session.commit()
-
     await message.answer(
-        "User unblocked." if result.rowcount else "User not found."
+        "User unblocked."
+        if await set_blocked(uid, False)
+        else "User not found."
     )
