@@ -1,4 +1,3 @@
-
 import html
 import logging
 
@@ -208,6 +207,18 @@ async def get_language(telegram_user):
         return normalize_language(user.language_code)
 
 
+async def get_saved_language(telegram_id: int) -> str:
+    # get_chat زبان کاربر را برنمی‌گرداند، پس از دیتابیس خوانده می‌شود
+    async with SessionLocal() as session:
+        language = await session.scalar(
+            select(User.language_code).where(
+                User.telegram_id == telegram_id
+            )
+        )
+
+    return normalize_language(language)
+
+
 def tr(language, key, **kwargs):
     language = normalize_language(language)
     translations = TEXTS.get(language, TEXTS["en"])
@@ -255,8 +266,7 @@ async def notify_admins(message: Message):
 
     for admin_id in settings.admins:
         try:
-            admin = await message.bot.get_chat(admin_id)
-            admin_language = await get_language(admin)
+            admin_language = await get_saved_language(admin_id)
 
             await message.bot.send_message(
                 admin_id,
