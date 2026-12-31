@@ -1,4 +1,3 @@
-
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
@@ -218,4 +217,6 @@ def scheduler_status():
             _scheduler_task
             and not _scheduler_task.done()
         ),
+        "poll_interval": POLL_INTERVAL,
+        "mode": "polling",
     }
