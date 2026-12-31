@@ -1,8 +1,6 @@
-
 import asyncio
 import logging
 import os
-import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -18,7 +16,10 @@ router = Router(name="backup_manager")
 logger = logging.getLogger("SHION_CORE.backup")
 
 BACKUP_TIMEOUT = 180
-MAX_BACKUP_SIZE = 100 * 1024 * 1024
+# سقف آپلود ربات در Bot API معمولی ۵۰ مگابایت است
+MAX_BACKUP_SIZE = 49 * 1024 * 1024
+
+backup_lock = asyncio.Lock()
 
 
 def is_admin(message: Message) -> bool:
@@ -75,6 +76,8 @@ async def create_database_backup():
         "--file", str(backup_path),
     ]
 
+    process = None
+
     try:
         process = await asyncio.create_subprocess_exec(
             *command,
@@ -83,7 +86,7 @@ async def create_database_backup():
             stderr=asyncio.subprocess.PIPE,
         )
 
-        stdout, stderr = await asyncio.wait_for(
+        _, stderr = await asyncio.wait_for(
             process.communicate(),
             timeout=BACKUP_TIMEOUT,
         )
@@ -113,7 +116,7 @@ async def create_database_backup():
         return backup_path
 
     except asyncio.TimeoutError:
-        if process.returncode is None:
+        if process and process.returncode is None:
             process.kill()
             await process.wait()
 
@@ -125,11 +128,7 @@ async def create_database_backup():
         raise
 
 
-@router.message(Command("backup"))
-async def backup_handler(message: Message):
-    if not is_admin(message):
-        return
-
+async def send_backup(message: Message):
     status = await message.answer(
         "Creating PostgreSQL backup..."
     )
@@ -167,3 +166,21 @@ async def backup_handler(message: Message):
     finally:
         if backup_path:
             backup_path.unlink(missing_ok=True)
+
+
+@router.message(Command("backup"))
+async def backup_handler(message: Message):
+    if not is_admin(message):
+        return
+
+    # بکاپ کل دیتابیس هرگز نباید داخل گروه فرستاده شود
+    if message.chat.type != "private":
+        await message.answer("Use /backup in a private chat with the bot.")
+        return
+
+    if backup_lock.locked():
+        await message.answer("A backup is already running.")
+        return
+
+    async with backup_lock:
+        await send_backup(message)
