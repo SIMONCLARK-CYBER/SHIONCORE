@@ -3,8 +3,8 @@ import logging
 
 from sqlalchemy import select, desc
 
+from database.db import SessionLocal
 from database.models import MusicDownload
-from database.session import SessionLocal
 
 
 logger = logging.getLogger("SHION_CORE.music_history")
@@ -38,7 +38,7 @@ async def record_download(
 async def get_download_history(
     user_id: int,
     limit: int = 15,
-) -> list:
+) -> list[MusicDownload]:
     try:
         limit = max(1, min(int(limit), 50))
 
