@@ -1,4 +1,3 @@
-
 from datetime import datetime, timedelta, timezone
 
 from aiogram import Router
@@ -8,6 +7,7 @@ from sqlalchemy import select
 
 from database.database import SessionLocal
 from database.models import User, Workflow
+from core.workflow_engine import validate_workflow, WorkflowExecutionError
 
 
 router = Router(name="workflow_scheduling")
@@ -54,8 +54,18 @@ async def schedule_workflow(message: Message):
             await message.answer("Workflow not found.")
             return
 
-        if not workflow.definition:
-            await message.answer("This workflow has no definition.")
+        # Workflow خالی یا خراب نباید زمان‌بندی شود
+        try:
+            validate_workflow(workflow.definition)
+        except WorkflowExecutionError as error:
+            await message.answer(f"Cannot schedule: {error}")
+            return
+
+        if not workflow.definition["steps"]:
+            await message.answer(
+                "This workflow has no steps.\n"
+                "Add one first with /workflow_add_message"
+            )
             return
 
         scheduled_at = utc_now() + timedelta(minutes=minutes)
