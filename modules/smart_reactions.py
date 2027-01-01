@@ -1,5 +1,5 @@
-
 import logging
+import re
 import time
 import unicodedata
 from pathlib import Path
@@ -77,6 +77,27 @@ def normalize_text(value: str) -> str:
     value = value.replace("ي", "ی").replace("ك", "ک")
     value = value.replace("\u200c", " ")
     return " ".join(value.lower().split())
+
+
+def contains_keyword(message_text: str, keyword: str) -> bool:
+    """کلمه‌ها فقط به‌صورت کامل، ایموجی و علامت‌ها هر جا."""
+    keyword = normalize_text(keyword)
+
+    if not any(char.isalnum() for char in keyword):
+        return keyword in message_text
+
+    pattern = rf"(?<!\w){re.escape(keyword)}(?!\w)"
+    return re.search(pattern, message_text) is not None
+
+
+def match_reaction(value: str):
+    normalized = normalize_text(value)
+
+    for reaction_id, (_, _, keywords) in REACTIONS.items():
+        if any(contains_keyword(normalized, keyword) for keyword in keywords):
+            return reaction_id
+
+    return None
 
 
 def find_sticker(number: str):
@@ -271,7 +292,6 @@ async def reactions_off(message: Message):
 
 @router.message(Command("reactions_status"))
 async def reactions_status(message: Message):
-    global _enabled
     if not message.from_user or not is_admin(message.from_user.id):
         await message.answer("دسترسی غیرمجاز.")
         return
@@ -300,16 +320,7 @@ async def auto_reaction(message: Message):
     if message.from_user and message.from_user.is_bot:
         return
 
-    number = None
-    normalized = normalize_text(message.text)
-
-    for reaction_id, (_, _, keywords) in REACTIONS.items():
-        for keyword in keywords:
-            if normalize_text(keyword) in normalized:
-                number = reaction_id
-                break
-        if number:
-            break
+    number = match_reaction(message.text)
 
     if not number:
         return
