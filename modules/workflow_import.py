@@ -1,11 +1,10 @@
-
-import json
 import copy
+import html
+import json
 
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
-from sqlalchemy import select
 
 from database.database import SessionLocal
 from database.models import Workflow
@@ -76,7 +75,8 @@ async def workflow_import(message: Message):
         validate_workflow(definition)
     except Exception as error:
         await message.answer(
-            f"Workflow validation failed: {str(error)[:500]}"
+            f"Workflow validation failed: {str(error)[:500]}",
+            parse_mode=None,
         )
         return
 
@@ -102,7 +102,7 @@ async def workflow_import(message: Message):
     await message.answer(
         "<b>Workflow imported successfully.</b>\n"
         f"ID: <code>{workflow_id}</code>\n"
-        f"Name: {name}\n"
+        f"Name: {html.escape(name)}\n"
         "Status: Disabled",
         parse_mode="HTML",
     )
